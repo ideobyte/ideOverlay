@@ -12,13 +12,14 @@
 #include "overlay/Renderer.h"
 #include "sensors/SensorThread.h"
 #include "settings/Settings.h"
+#include "settings/SettingsWindow.h"
 #include "sys/Tray.h"
 
 namespace app {
 
 // Owns the hidden controller window (tray, timers, hotkeys, broadcasts) and wires the
 // pieces together.
-class App {
+class App : private settings::SettingsListener {
 public:
     App() = default;
     ~App();
@@ -38,6 +39,17 @@ private:
     void OnMenuCommand(UINT id);
     void OnHotkey(int id);
     void SettingsChanged();
+    void SaveNow();
+    void RegisterHotkeys();
+    void UnregisterHotkeys();
+    void OpenSettings();
+    settings::SettingsInfo Info() const;
+    void UpdateGameMonitor();
+
+    // settings::SettingsListener
+    void OnSettingsEdited(bool hotkeysChanged) override;
+    void OnHotkeyCapture(bool capturing) override;
+    void OnSettingsClosed() override;
     void UpdateTimers();
     void Tick();
     void OnSensors();
@@ -63,6 +75,17 @@ private:
 
     settings::Settings settings_;
     uint64_t settingsRev_ = 1;
+    bool saveDue_ = false;  // a change not yet written to settings.ini
+    bool hotkeyOk_[settings::kActionCount] = {};
+    settings::SettingsWindow settingsWindow_;
+    bool placeholder_ = false;  // settings open and no game: show sample frame stats
+
+    // "Same as the game": the monitor of the game's window, rechecked when the game or the
+    // foreground window changes, and every 2 s.
+    HMONITOR gameMonitor_ = nullptr;
+    uint32_t gameMonitorPid_ = 0;
+    ULONGLONG gameMonitorAt_ = 0;
+    bool gameMonitorStale_ = true;
     Snapshot snapshot_;
     frames::FrameTracker frames_;
     frames::FrameValues frameInfo_;  // latest, for the tray menu

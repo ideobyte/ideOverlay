@@ -10,6 +10,8 @@
 
 #include "app/AppInfo.h"
 #include "overlay/Layout.h"
+#include "settings/Hotkey.h"
+#include "settings/SettingsFile.h"
 #include "sys/Monitors.h"
 
 namespace app {
@@ -21,14 +23,19 @@ constexpr UINT_PTR kTickTimer = 1;   // stats, topmost check
 constexpr UINT kTickMs = 250;
 constexpr UINT_PTR kFrameTimer = 2;  // frame-time graph, only while it's shown
 constexpr UINT kFrameMs = 33;
+constexpr UINT_PTR kSaveTimer = 3;   // writes settings.ini a moment after the last change
+constexpr UINT kSaveMs = 1000;
+constexpr ULONGLONG kGameMonitorMs = 2000;
 
-enum HotkeyId : int { kHotkeyShowHide = 1, kHotkeySwitchLayout = 2, kHotkeyLock = 3 };
+constexpr int kHotkeyBase = 1;  // hotkey id = kHotkeyBase + settings::Action
 
-// Tray menu command ranges. The tray menu is a stand-in until the settings window (M4).
+// Commands: the tray menu uses the first few; the ranges after them let test scripts
+// change settings through WM_APP_COMMAND.
 enum MenuId : UINT {
     kMenuExit = 1001,
     kMenuShowHide = 1002,
     kMenuLock = 1003,
+    kMenuSettings = 1004,
     kMenuLayout = 1100,     // + Layout
     kMenuPreset = 1200,     // + 0..2
     kMenuStat = 1220,       // + bit index
@@ -42,19 +49,26 @@ enum MenuId : UINT {
     kMenuMonitor = 1720,    // + monitor index
 };
 
-constexpr int kSizes[] = {9, 10, 11, 12, 14, 16, 18, 20, 24, 28};
 constexpr int kStrengths[] = {0, 25, 50, 70, 85, 100};
 constexpr int kBackgrounds[] = {0, 25, 50, 62, 75, 100};
 constexpr int kEdges[] = {0, 8, 16, 32, 64};
 constexpr uint32_t kPresets[] = {settings::kPresetFpsOnly, settings::kPresetEssentials,
                                  settings::kPresetAll};
-constexpr const wchar_t* kPresetNames[] = {L"FPS only", L"Essentials", L"All"};
-constexpr const wchar_t* kStatNames[st::Count] = {
-    L"FPS",       L"Frame time",          L"1% / 0.1% lows", L"Frame-time graph",
-    L"GPU usage", L"GPU temperature",     L"VRAM",           L"GPU clock",
-    L"CPU usage", L"CPU temperature",     L"Per-core bars",  L"RAM"};
-constexpr const wchar_t* kCornerNames[] = {L"Top-left", L"Top-right", L"Bottom-left",
-                                           L"Bottom-right"};
+
+// Shown while the settings window is open and no game runs, so every frame stat has a
+// value to judge the look by (PLAN.md).
+constexpr frames::FrameSummary kPlaceholder{144.0f, 6.9f, 118.0f, 96.0f};
+std::vector<float> PlaceholderFrames() {
+    std::vector<float> f(240);
+    for (size_t i = 0; i < f.size(); ++i) {
+        f[i] = 6.9f + 0.25f * static_cast<float>(std::sin(static_cast<double>(i) * 0.7));
+        if (i % 60 == 37) f[i] = 11.5f;
+    }
+    f[170] = 17.0f;
+    return f;
+}
+
+std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }  // ASCII
 
 double NowMs() {
     static LARGE_INTEGER freq = [] {
@@ -82,14 +96,12 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 }  // namespace
 
 App::~App() {
+    settingsWindow_.Close();
+    if (saveDue_) SaveNow();
     frames_.Stop();  // stops our ETW session so none is left behind
     sensors_.Stop();
     if (foregroundHook_) UnhookWinEvent(foregroundHook_);
-    if (controller_) {
-        UnregisterHotKey(controller_, kHotkeyShowHide);
-        UnregisterHotKey(controller_, kHotkeySwitchLayout);
-        UnregisterHotKey(controller_, kHotkeyLock);
-    }
+    if (controller_) UnregisterHotkeys();
     tray_.Remove();
     overlay_.Destroy();
     if (controller_) DestroyWindow(controller_);
@@ -107,6 +119,7 @@ bool App::Init(HINSTANCE instance) {
         _wfopen_s(&frameLog_, logPath, L"w");
 
     comInitialized_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    settings::Load(settings_);
 
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = &App::ControllerProc;
@@ -127,10 +140,8 @@ bool App::Init(HINSTANCE instance) {
     taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
     tray_.Add(controller_, WM_APP_TRAY, LoadIconW(nullptr, IDI_APPLICATION), kAppName);
 
-    // PLAN.md default hotkeys. If another app already owns one, it simply won't fire.
-    RegisterHotKey(controller_, kHotkeyShowHide, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O');
-    RegisterHotKey(controller_, kHotkeySwitchLayout, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'L');
-    RegisterHotKey(controller_, kHotkeyLock, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'P');
+    // If another app already owns one, it won't fire; the settings window says so.
+    RegisterHotkeys();
 
     // Re-assert topmost as soon as any window takes the foreground.
     foregroundHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
@@ -171,6 +182,7 @@ LRESULT CALLBACK App::ControllerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 void CALLBACK App::OnWinEvent(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD) {
     if (event == EVENT_SYSTEM_FOREGROUND && g_app) {
         g_app->overlay_.ReassertTopmost(/*force=*/true);
+        g_app->gameMonitorStale_ = true;
     }
 }
 
@@ -187,6 +199,8 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (wp == kFrameTimer) {
                 PullFrames();
                 Redraw(false);
+            } else if (wp == kSaveTimer) {
+                SaveNow();
             }
             return 0;
 
@@ -199,12 +213,13 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_APP_SECOND_INSTANCE:
-            // M4: open the settings window. For now just make sure we're visible.
-            overlay_.ReassertTopmost(true);
+            OpenSettings();
             return 0;
 
         case WM_DISPLAYCHANGE:
             monitors_ = sys::EnumerateMonitors();
+            gameMonitorStale_ = true;
+            settingsWindow_.Refresh(Info());
             Redraw(true);
             return 0;
 
@@ -223,6 +238,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             KillTimer(hwnd, kTickTimer);
             KillTimer(hwnd, kFrameTimer);
+            KillTimer(hwnd, kSaveTimer);
             controller_ = nullptr;
             PostQuitMessage(0);
             return 0;
@@ -235,74 +251,25 @@ void App::OnTrayEvent(WPARAM wp, LPARAM lp) {
     const UINT event = LOWORD(lp);
     if (event == WM_CONTEXTMENU || event == WM_RBUTTONUP) {
         ShowTrayMenu(POINT{GET_X_LPARAM(wp), GET_Y_LPARAM(wp)});
+    } else if (event == NIN_SELECT || event == NIN_KEYSELECT) {
+        OpenSettings();  // a left click (or Enter) on the icon
     }
 }
 
 void App::ShowTrayMenu(POINT pt) {
     const settings::Settings& s = settings_;
+    auto keys = [&s](settings::Action a) {
+        const settings::Hotkey& h = s.HotkeyFor(a);
+        return h.vk ? L"\t" + Widen(settings::HotkeyText(h)) : std::wstring();
+    };
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"ideOverlay (test menu)");
+    AppendMenuW(menu, MF_STRING, kMenuSettings, (L"Settings…" + keys(settings::Action::OpenSettings)).c_str());
+    SetMenuDefaultItem(menu, kMenuSettings, FALSE);
+    Item(menu, kMenuShowHide, L"Show overlay" + keys(settings::Action::ShowHide), s.visible);
     Separator(menu);
-    Item(menu, kMenuShowHide, L"Show overlay\tCtrl+Shift+O", s.visible);
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, FrameStatusText().c_str());
-    Item(menu, kMenuLock, L"Lock to this game\tCtrl+Shift+P", frameInfo_.locked);
-
-    HMENU layout = Submenu(menu, L"Layout");
-    Item(layout, kMenuLayout + static_cast<UINT>(settings::Layout::Block), L"Block",
-         s.layout == settings::Layout::Block);
-    Item(layout, kMenuLayout + static_cast<UINT>(settings::Layout::Bar),
-         L"Bar\tCtrl+Shift+L", s.layout == settings::Layout::Bar);
-
-    HMENU stats = Submenu(menu, L"Stats");
-    for (UINT i = 0; i < 3; ++i) Item(stats, kMenuPreset + i, kPresetNames[i], s.stats == kPresets[i]);
-    Separator(stats);
-    for (UINT i = 0; i < st::Count; ++i)
-        Item(stats, kMenuStat + i, kStatNames[i], (s.stats & (1u << i)) != 0);
-
-    HMENU size = Submenu(menu, L"Text size");
-    for (int px : kSizes) {
-        Item(size, kMenuSize + px,
-             std::to_wstring(px) + L" px" + (px == settings::kTextPxDefault ? L" (default)" : L""),
-             s.textPx == px);
-    }
-
-    HMENU color = Submenu(menu, L"Value color");
-    for (int i = 0; i < settings::kValueColorCount; ++i)
-        Item(color, kMenuColor + i, settings::kValueColors[i].name, s.valueColor == i);
-
-    HMENU effect = Submenu(menu, L"Text effect");
-    Item(effect, kMenuEffect + static_cast<UINT>(settings::Effect::Shadow), L"Drop shadow",
-         s.effect == settings::Effect::Shadow);
-    Item(effect, kMenuEffect + static_cast<UINT>(settings::Effect::Outline), L"Outline",
-         s.effect == settings::Effect::Outline);
-    Separator(effect);
-    AppendMenuW(effect, MF_STRING | MF_GRAYED, 0,
-                s.effect == settings::Effect::Shadow ? L"Shadow strength" : L"Outline strength");
-    for (UINT i = 0; i < std::size(kStrengths); ++i)
-        Item(effect, kMenuStrength + i, std::to_wstring(kStrengths[i]) + L"%",
-             s.Strength() == kStrengths[i]);
-
-    HMENU bg = Submenu(menu, L"Background");
-    for (UINT i = 0; i < std::size(kBackgrounds); ++i)
-        Item(bg, kMenuBackground + i, std::to_wstring(kBackgrounds[i]) + L"%",
-             s.background == kBackgrounds[i]);
-
-    HMENU pos = Submenu(menu, L"Position");
-    for (UINT i = 0; i < 4; ++i)
-        Item(pos, kMenuCorner + i, kCornerNames[i], static_cast<UINT>(s.corner) == i);
-    Separator(pos);
-    for (UINT i = 0; i < std::size(kEdges); ++i)
-        Item(pos, kMenuEdge + i, L"Edge " + std::to_wstring(kEdges[i]) + L" px",
-             s.edgePx == kEdges[i]);
-    Separator(pos);
-    for (UINT i = 0; i < monitors_.size(); ++i) {
-        Item(pos, kMenuMonitor + i,
-             L"Monitor " + std::to_wstring(i + 1) + (i == 0 ? L" (primary)" : L""),
-             static_cast<UINT>(s.monitor) == i);
-    }
-
+    Item(menu, kMenuLock, L"Lock to this game" + keys(settings::Action::Lock), frameInfo_.locked);
     Separator(menu);
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Settings window arrives in M4");
     Item(menu, kMenuExit, L"Exit", false);
 
     // Required so the menu closes when you click elsewhere.
@@ -326,11 +293,15 @@ void App::OnMenuCommand(UINT id) {
         frames_.ToggleLock();
         return;
     }
+    if (id == kMenuSettings) {
+        OpenSettings();
+        return;
+    }
     if (id == kMenuShowHide) s.visible = !s.visible;
     else if (in(kMenuLayout, 2)) s.layout = static_cast<settings::Layout>(id - kMenuLayout);
     else if (in(kMenuPreset, 3)) s.stats = kPresets[id - kMenuPreset];
     else if (in(kMenuStat, st::Count)) s.stats ^= 1u << (id - kMenuStat);
-    else if (in(kMenuSize, settings::kTextPxMax + 1)) s.textPx = static_cast<int>(id - kMenuSize);
+    else if (in(kMenuSize, settings::kTextPxMax + 1)) s.textPx = std::max(settings::kTextPxMin, static_cast<int>(id - kMenuSize));
     else if (in(kMenuColor, settings::kValueColorCount)) s.valueColor = static_cast<int>(id - kMenuColor);
     else if (in(kMenuEffect, 2)) s.effect = static_cast<settings::Effect>(id - kMenuEffect);
     else if (in(kMenuStrength, std::size(kStrengths))) s.Strength() = kStrengths[id - kMenuStrength];
@@ -343,15 +314,23 @@ void App::OnMenuCommand(UINT id) {
 }
 
 void App::OnHotkey(int id) {
-    if (id == kHotkeyLock) {
-        frames_.ToggleLock();
-        return;
+    switch (static_cast<settings::Action>(id - kHotkeyBase)) {
+        case settings::Action::Lock:
+            frames_.ToggleLock();
+            return;
+        case settings::Action::OpenSettings:
+            OpenSettings();
+            return;
+        case settings::Action::ShowHide:
+            settings_.visible = !settings_.visible;
+            break;
+        case settings::Action::SwitchLayout:
+            settings_.layout = settings_.layout == settings::Layout::Block ? settings::Layout::Bar
+                                                                           : settings::Layout::Block;
+            break;
+        default:
+            return;
     }
-    if (id == kHotkeyShowHide) settings_.visible = !settings_.visible;
-    else if (id == kHotkeySwitchLayout)
-        settings_.layout = settings_.layout == settings::Layout::Block ? settings::Layout::Bar
-                                                                       : settings::Layout::Block;
-    else return;
     SettingsChanged();
 }
 
@@ -361,6 +340,62 @@ void App::SettingsChanged() {
     frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
     UpdateTimers();
     Redraw(true);
+    settingsWindow_.Refresh(Info());
+    // Written a moment after the last change, so dragging a slider is one save.
+    saveDue_ = true;
+    SetTimer(controller_, kSaveTimer, kSaveMs, nullptr);
+}
+
+void App::SaveNow() {
+    KillTimer(controller_, kSaveTimer);
+    if (settings::Save(settings_)) saveDue_ = false;
+    else SetTimer(controller_, kSaveTimer, 10 * kSaveMs, nullptr);  // try again later
+}
+
+void App::RegisterHotkeys() {
+    UnregisterHotkeys();
+    for (int i = 0; i < settings::kActionCount; ++i) {
+        const settings::Hotkey& h = settings_.hotkeys[i];
+        hotkeyOk_[i] = !h.vk || RegisterHotKey(controller_, kHotkeyBase + i, h.mods | MOD_NOREPEAT, h.vk);
+    }
+}
+
+void App::UnregisterHotkeys() {
+    for (int i = 0; i < settings::kActionCount; ++i) UnregisterHotKey(controller_, kHotkeyBase + i);
+}
+
+settings::SettingsInfo App::Info() const {
+    settings::SettingsInfo info;
+    info.monitorCount = static_cast<int>(std::max<size_t>(1, monitors_.size()));
+    for (int i = 0; i < settings::kActionCount; ++i) info.hotkeyOk[i] = hotkeyOk_[i];
+    return info;
+}
+
+void App::OpenSettings() {
+    const bool wasOpen = settingsWindow_.IsOpen();
+    settingsWindow_.Open(instance_, settings_, *this, Info());
+    if (!wasOpen && settingsWindow_.IsOpen()) {
+        PullFrames();  // the sample frame stats, if no game runs
+        Redraw(false);
+    }
+}
+
+void App::OnSettingsEdited(bool hotkeysChanged) {
+    if (hotkeysChanged) RegisterHotkeys();
+    SettingsChanged();
+}
+
+void App::OnHotkeyCapture(bool capturing) {
+    // While a new shortcut is typed, ours must not fire (or swallow the keys).
+    if (capturing) UnregisterHotkeys();
+    else RegisterHotkeys();
+    settingsWindow_.Refresh(Info());
+}
+
+void App::OnSettingsClosed() {
+    if (saveDue_) SaveNow();
+    PullFrames();  // back to real frame stats
+    Redraw(false);
 }
 
 void App::UpdateTimers() {
@@ -374,7 +409,56 @@ void App::UpdateTimers() {
 void App::Tick() {
     overlay_.ReassertTopmost(/*force=*/false);
     PullFrames();
+    if (settings_.monitor == settings::kMonitorGame) UpdateGameMonitor();
     Redraw(false);
+}
+
+namespace {
+struct WindowSearch {
+    DWORD pid;
+    HWND best = nullptr;
+    LONG bestArea = 0;
+};
+BOOL CALLBACK FindGameWindow(HWND hwnd, LPARAM lp) {
+    auto* f = reinterpret_cast<WindowSearch*>(lp);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != f->pid || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER))
+        return TRUE;
+    RECT r{};
+    GetWindowRect(hwnd, &r);
+    const LONG area = (r.right - r.left) * (r.bottom - r.top);
+    if (area > f->bestArea) {
+        f->best = hwnd;
+        f->bestArea = area;
+    }
+    return TRUE;
+}
+}  // namespace
+
+void App::UpdateGameMonitor() {
+    const uint32_t pid = frameInfo_.pid;
+    const ULONGLONG now = GetTickCount64();
+    if (!gameMonitorStale_ && pid == gameMonitorPid_ && now - gameMonitorAt_ < kGameMonitorMs) return;
+    gameMonitorStale_ = false;
+    gameMonitorPid_ = pid;
+    gameMonitorAt_ = now;
+
+    HMONITOR m = nullptr;
+    if (pid) {
+        // The game's window: the foreground one if it is the game's, else its largest.
+        HWND fg = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        if (fgPid == pid) {
+            m = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+        } else {
+            WindowSearch f{pid};
+            EnumWindows(&FindGameWindow, reinterpret_cast<LPARAM>(&f));
+            if (f.best) m = MonitorFromWindow(f.best, MONITOR_DEFAULTTONULL);
+        }
+    }
+    gameMonitor_ = m;  // nullptr: no game, so the primary monitor
 }
 
 bool App::WantFrames() const {
@@ -397,8 +481,14 @@ std::wstring App::FrameStatusText() const {
 void App::PullFrames() {
     frameInfo_ = frames_.Latest();
     const frames::FrameValues& f = frameInfo_;
-    if (f.summaryRev != lastSummaryRev_) {
+    // With settings open and no game, sample values stand in so the look can be judged.
+    const bool placeholder = settingsWindow_.IsOpen() && f.pid == 0;
+    const bool switched = placeholder != placeholder_;
+    placeholder_ = placeholder;
+
+    if (f.summaryRev != lastSummaryRev_ || switched) {
         lastSummaryRev_ = f.summaryRev;
+        const frames::FrameSummary& sum = placeholder ? kPlaceholder : f.summary;
         // Kept at the precision shown (whole FPS, 0.1 ms), so the overlay redraws only
         // when what it shows changes: a steady game costs almost nothing to display.
         bool changed = false;
@@ -408,12 +498,12 @@ void App::PullFrames() {
             dst = src;
             changed = true;
         };
-        set(snapshot_.fps, f.summary.fps, 1.0f);
-        set(snapshot_.frameMs, f.summary.frameMs, 0.1f);
-        set(snapshot_.low1, f.summary.low1, 1.0f);
-        set(snapshot_.low01, f.summary.low01, 1.0f);
+        set(snapshot_.fps, sum.fps, 1.0f);
+        set(snapshot_.frameMs, sum.frameMs, 0.1f);
+        set(snapshot_.low1, sum.low1, 1.0f);
+        set(snapshot_.low01, sum.low01, 1.0f);
         if (changed) ++snapshot_.valuesRev;
-        if (frameLog_) {
+        if (frameLog_ && !switched) {
             SYSTEMTIME t;
             GetLocalTime(&t);
             fwprintf(frameLog_, L"%02d:%02d:%02d.%03d status=%d pid=%u name=%s locked=%d fps=%.1f ms=%.2f low1=%.1f low01=%.1f lag=%.0f\n",
@@ -423,13 +513,13 @@ void App::PullFrames() {
             fflush(frameLog_);
         }
     }
-    if (f.framesRev != lastFrameTimesRev_) {
+    if (f.framesRev != lastFrameTimesRev_ || switched) {
         lastFrameTimesRev_ = f.framesRev;
-        snapshot_.frameTimes = f.frameTimes;
+        if (placeholder) snapshot_.frameTimes = PlaceholderFrames();
+        else snapshot_.frameTimes = f.frameTimes;
         ++snapshot_.frameTimesRev;
     }
 }
-
 void App::OnSensors() {
     const sensors::SensorValues v = sensors_.Latest();
     Snapshot& s = snapshot_;
@@ -460,7 +550,9 @@ void App::OnSensors() {
 }
 
 HMONITOR App::CurrentMonitor() const {
-    if (monitors_.empty()) return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (settings_.monitor == settings::kMonitorGame) return gameMonitor_ ? gameMonitor_ : primary;
+    if (monitors_.empty()) return primary;
     const size_t i = std::min(static_cast<size_t>(std::max(settings_.monitor, 0)),
                               monitors_.size() - 1);
     return monitors_[i];

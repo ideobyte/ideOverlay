@@ -30,6 +30,27 @@ target_compile_definitions(presentdata PRIVATE
 target_compile_options(presentdata PRIVATE /W1 /utf-8 /Zc:__cplusplus /arch:AVX2)
 target_link_libraries(presentdata PUBLIC advapi32 tdh)
 
+# Dear ImGui (MIT), vendored unmodified at v1.93.1, for the settings window only.
+# See third_party/imgui/README.md.
+set(IG third_party/imgui)
+add_library(imgui STATIC
+    ${IG}/imgui.cpp
+    ${IG}/imgui_draw.cpp
+    ${IG}/imgui_tables.cpp
+    ${IG}/imgui_widgets.cpp
+    ${IG}/backends/imgui_impl_win32.cpp
+    ${IG}/backends/imgui_impl_dx11.cpp
+)
+target_include_directories(imgui PUBLIC ${IG})
+# No demo or debug windows, no gamepad, no IME (nothing to type into), no shell calls.
+target_compile_definitions(imgui PUBLIC
+    IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+    IMGUI_DISABLE_WIN32_DEFAULT_IME_FUNCTIONS IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
+    IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
+target_compile_definitions(imgui PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(imgui PRIVATE /W1 /utf-8)
+target_link_libraries(imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
+
 add_executable(ideOverlay WIN32
     src/main.cpp
     src/app/App.cpp
@@ -42,13 +63,16 @@ add_executable(ideOverlay WIN32
     src/sensors/CpuSensor.cpp
     src/sensors/GpuSensor.cpp
     src/sensors/SensorThread.cpp
+    src/settings/Hotkey.cpp
+    src/settings/SettingsFile.cpp
+    src/settings/SettingsWindow.cpp
     src/sys/Monitors.cpp
     src/sys/Tray.cpp
     res/app.manifest
 )
 
 target_include_directories(ideOverlay PRIVATE src)
-target_link_libraries(ideOverlay PRIVATE presentdata)
+target_link_libraries(ideOverlay PRIVATE presentdata imgui)
 
 target_compile_definitions(ideOverlay PRIVATE
     UNICODE _UNICODE
@@ -64,3 +88,9 @@ target_link_libraries(ideOverlay PRIVATE
 )
 
 target_link_options(ideOverlay PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
+
+# The settings window's graphics DLLs load only when it first opens, not at startup.
+target_link_libraries(ideOverlay PRIVATE delayimp)
+target_link_options(ideOverlay PRIVATE
+    /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:d3dcompiler_47.dll /DELAYLOAD:dwmapi.dll
+    /DELAY:UNLOAD)

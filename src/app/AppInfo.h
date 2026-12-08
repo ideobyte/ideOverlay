@@ -8,10 +8,11 @@ inline constexpr wchar_t kAppName[] = L"ideOverlay";
 inline constexpr wchar_t kSingleInstanceMutex[] = L"Local\\ideOverlay.SingleInstance";
 inline constexpr wchar_t kControllerClass[] = L"ideOverlay.Controller";
 inline constexpr wchar_t kOverlayClass[] = L"ideOverlay.Overlay";
+inline constexpr wchar_t kSettingsClass[] = L"ideOverlay.Settings";
 inline constexpr wchar_t kEtwSessionName[] = L"ideOverlay";  // our ETW session for frame data
 
 inline constexpr UINT WM_APP_TRAY = WM_APP + 1;             // tray icon callback
-inline constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 2;  // another launch was attempted
+inline constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 2;  // another launch was attempted: open settings
 inline constexpr UINT WM_APP_REDRAW = WM_APP + 3;           // force a redraw (DPI / display change)
 inline constexpr UINT WM_APP_COMMAND = WM_APP + 4;          // run a tray-menu command (wParam = id); used by test scripts
 inline constexpr UINT WM_APP_SENSORS = WM_APP + 5;          // the sensor thread has a new sample

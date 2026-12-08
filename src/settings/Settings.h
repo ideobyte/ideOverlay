@@ -4,7 +4,7 @@
 #include <cstdint>
 
 // The user's choices. Defaults and value lists come from PLAN.md (locked design).
-// Saving and loading arrive in M4; until then everything starts from defaults.
+// Saved to settings.ini (SettingsFile); a missing or bad value falls back to its default.
 namespace settings {
 
 enum class Layout : uint8_t { Block, Bar };
@@ -63,6 +63,19 @@ inline D2D1_COLOR_F Rgb(uint32_t rgb, float alpha = 1.0f) {
                         (rgb & 0xFF) / 255.0f, alpha};
 }
 
+inline constexpr int kEdgePxMax = 64;
+inline constexpr int kMonitorGame = -1;  // "Same as the game"
+
+// A global hotkey: MOD_* flags (without MOD_NOREPEAT) and a virtual-key code. vk 0 = none.
+struct Hotkey {
+    uint32_t mods = 0;
+    uint32_t vk = 0;
+    bool operator==(const Hotkey&) const = default;
+};
+
+enum class Action : uint8_t { ShowHide, SwitchLayout, Lock, OpenSettings, Count };
+inline constexpr int kActionCount = static_cast<int>(Action::Count);
+
 struct Settings {
     Layout layout = Layout::Block;
     uint32_t stats = kPresetEssentials;
@@ -74,8 +87,19 @@ struct Settings {
     int background = 0;        // plate opacity 0..100
     Corner corner = Corner::TopRight;
     int edgePx = 8;            // 0..64 at 100% scaling
-    int monitor = 0;           // 0 = primary, then left to right (M5 adds "same as the game")
+    int monitor = kMonitorGame;  // or 0 = primary, then left to right
+    bool otherMonitorIfExclusive = true;  // acted on in M5
+    bool sessionSummary = false;          // acted on in M7
+
+    // MOD_CONTROL | MOD_SHIFT = 0x0006.
+    Hotkey hotkeys[kActionCount] = {{0x0006, 'O'}, {0x0006, 'L'}, {0x0006, 'P'}, {0x0006, 'S'}};
+
+    // Not saved: the overlay always starts visible, so a hide can't outlive a restart and
+    // look like the overlay vanished.
     bool visible = true;
+
+    Hotkey& HotkeyFor(Action a) { return hotkeys[static_cast<int>(a)]; }
+    const Hotkey& HotkeyFor(Action a) const { return hotkeys[static_cast<int>(a)]; }
 
     int Strength() const { return effect == Effect::Shadow ? shadowStrength : outlineStrength; }
     int& Strength() { return effect == Effect::Shadow ? shadowStrength : outlineStrength; }
