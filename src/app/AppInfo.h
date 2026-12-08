@@ -1,0 +1,16 @@
+#pragma once
+#include <windows.h>
+
+// Names in one place so the final app name is a one-line change.
+namespace app {
+
+inline constexpr wchar_t kAppName[] = L"ideOverlay";
+inline constexpr wchar_t kSingleInstanceMutex[] = L"Local\\ideOverlay.SingleInstance";
+inline constexpr wchar_t kControllerClass[] = L"ideOverlay.Controller";
+inline constexpr wchar_t kOverlayClass[] = L"ideOverlay.Overlay";
+
+inline constexpr UINT WM_APP_TRAY = WM_APP + 1;             // tray icon callback
+inline constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 2;  // another launch was attempted
+inline constexpr UINT WM_APP_REDRAW = WM_APP + 3;           // force a redraw (DPI / display change)
+
+}  // namespace app
