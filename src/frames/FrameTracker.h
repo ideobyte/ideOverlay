@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "frames/FrameHistory.h"
+#include "frames/Session.h"
 
 struct PMTraceConsumer;
 struct PMTraceSession;
@@ -65,12 +66,23 @@ public:
     void SetWanted(bool wanted, bool graph);  // any frame stat shown; the graph among them
     void ToggleLock();            // pin / unpin the current game
 
+    // Session summaries: record every game picked from now on, for its whole session.
+    // Off drops what was being recorded.
+    void SetRecording(bool on);
+    // Sessions whose game has exited since the last call, oldest first.
+    std::vector<SessionResult> TakeEnded();
+
     FrameValues Latest();
 
 private:
     struct Chain {
         uint32_t pid;
+        uint64_t swapchain;
         FrameHistory history;
+    };
+    struct Recording {
+        SessionRecorder recorder;
+        uint64_t swapchain = 0;  // the game's main swapchain (BestChain), followed as it changes
     };
 
     void Run();
@@ -86,12 +98,16 @@ private:
     void Remember(uint32_t pid);
     const std::wstring& ProcessName(uint32_t pid);
     bool Ignored(uint32_t pid);
+    void UpdateSessions(uint64_t nowQpc);
+    void CheckSessionsAlive();
+    void EndSession(uint32_t pid);
 
     std::wstring sessionName_;
     std::thread thread_;
     HANDLE wake_ = nullptr;
     std::atomic<bool> stop_{false}, wanted_{false}, toggleLock_{false};
     std::atomic<bool> graph_{false};
+    std::atomic<bool> recording_{false};
 
     // Owned by the frames thread.
     std::unique_ptr<PMTraceConsumer> consumer_;
@@ -108,9 +124,11 @@ private:
     float maxLagMs_ = 0;
     uint64_t targetCount_ = 0, summaryRev_ = 0, framesRev_ = 0;
     Status status_ = Status::Off;
+    std::unordered_map<uint32_t, Recording> sessions_;  // by pid; kept across session restarts
 
     std::mutex mutex_;
     FrameValues latest_;
+    std::vector<SessionResult> ended_;
 };
 
 }  // namespace frames

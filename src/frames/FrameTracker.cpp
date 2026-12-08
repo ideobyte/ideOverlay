@@ -38,6 +38,9 @@ constexpr size_t kGraphFrames = 240;
 constexpr int kGameFps = 10;                // a new game must sustain this...
 constexpr int kGameSeconds = 2;             // ...for this long before it is picked
 constexpr size_t kRecentGames = 4;
+// A game's exit normally arrives as an ETW process event; this catches one missed while
+// the session was restarting.
+constexpr ULONGLONG kAliveCheckMs = 2000;
 
 // Windows' own processes that present but are never the game.
 constexpr const wchar_t* kIgnored[] = {
@@ -88,6 +91,17 @@ void FrameTracker::SetWanted(bool wanted, bool graph) {
     if (wanted_.exchange(wanted) != wanted && wake_) SetEvent(wake_);
 }
 
+void FrameTracker::SetRecording(bool on) {
+    if (recording_.exchange(on) != on && wake_) SetEvent(wake_);
+}
+
+std::vector<SessionResult> FrameTracker::TakeEnded() {
+    std::lock_guard lock(mutex_);
+    std::vector<SessionResult> out;
+    out.swap(ended_);
+    return out;
+}
+
 void FrameTracker::ToggleLock() {
     toggleLock_ = true;
     if (wake_) SetEvent(wake_);
@@ -100,7 +114,7 @@ FrameValues FrameTracker::Latest() {
 
 void FrameTracker::Run() {
     SetThreadDescription(GetCurrentThread(), L"ideOverlay frames");
-    ULONGLONG retryAt = 0, lastSummary = 0, lastFlush = 0;
+    ULONGLONG retryAt = 0, lastSummary = 0, lastFlush = 0, lastAliveCheck = 0;
     Status shown = Status::Off;
 
     while (!stop_) {
@@ -125,6 +139,11 @@ void FrameTracker::Run() {
             StopSession();
         }
         if (!wanted) status_ = Status::Off;
+        if (!recording_ && !sessions_.empty()) sessions_.clear();
+        if (!sessions_.empty() && now - lastAliveCheck >= kAliveCheckMs) {
+            lastAliveCheck = now;
+            CheckSessionsAlive();
+        }
 
         if (session_ && now - lastFlush >= kFlushMs) {
             lastFlush = now;
@@ -217,6 +236,7 @@ void FrameTracker::Consume(double freq) {
             if (!e.ImageFileName.empty()) names_[e.ProcessId] = FileName(e.ImageFileName);
             continue;
         }
+        if (sessions_.count(e.ProcessId)) EndSession(e.ProcessId);
         names_.erase(e.ProcessId);
         std::erase(recent_, e.ProcessId);
         std::erase_if(chains_, [&](const auto& kv) { return kv.first.first == e.ProcessId; });
@@ -232,8 +252,13 @@ void FrameTracker::Consume(double freq) {
         streamQpc_ = std::max(streamQpc_, p->PresentStartTime);
         if (p->PresentFailed) continue;
         auto [it, added] = chains_.try_emplace(std::make_pair(p->ProcessId, p->SwapChainAddress),
-                                               Chain{p->ProcessId, FrameHistory(freq)});
+                                               Chain{p->ProcessId, p->SwapChainAddress, FrameHistory(freq)});
         it->second.history.Add(p->PresentStartTime);
+        if (!sessions_.empty()) {
+            auto s = sessions_.find(p->ProcessId);
+            if (s != sessions_.end() && s->second.swapchain == p->SwapChainAddress)
+                s->second.recorder.Add(p->PresentStartTime, p->SwapChainAddress);
+        }
     }
 
     const uint64_t now = NowQpc();
@@ -332,9 +357,46 @@ void FrameTracker::PickTarget(uint64_t now) {
     }
 }
 
+void FrameTracker::UpdateSessions(uint64_t now) {
+    // A game is recorded from the moment it is first picked.
+    if (recording_ && target_ && !sessions_.count(target_))
+        sessions_.emplace(target_, Recording{SessionRecorder(target_, ProcessName(target_), qpcFreq_)});
+    for (auto& [pid, rec] : sessions_)
+        if (const Chain* c = BestChain(pid, now)) rec.swapchain = c->swapchain;
+}
+
+void FrameTracker::CheckSessionsAlive() {
+    std::vector<uint32_t> gone;
+    for (const auto& [pid, rec] : sessions_) {
+        // Limited query access only, as for the name.
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        DWORD code = STILL_ACTIVE;
+        if (h) {
+            GetExitCodeProcess(h, &code);
+            CloseHandle(h);
+        } else if (GetLastError() == ERROR_INVALID_PARAMETER) {
+            code = 0;  // no such process
+        }
+        if (code != STILL_ACTIVE) gone.push_back(pid);
+    }
+    for (uint32_t pid : gone) EndSession(pid);
+}
+
+void FrameTracker::EndSession(uint32_t pid) {
+    auto it = sessions_.find(pid);
+    if (it == sessions_.end()) return;
+    SessionResult r = it->second.recorder.Finish();
+    sessions_.erase(it);
+    std::lock_guard lock(mutex_);
+    ended_.push_back(std::move(r));
+}
+
 void FrameTracker::Publish(bool summarize) {
     const uint64_t now = NowQpc();
-    if (session_ && summarize) PickTarget(now);
+    if (session_ && summarize) {
+        PickTarget(now);
+        UpdateSessions(now);
+    }
     const Chain* chain = session_ && target_ ? BestChain(target_, now) : nullptr;
 
     std::lock_guard lock(mutex_);

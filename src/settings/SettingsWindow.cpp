@@ -1,57 +1,25 @@
 #include "settings/SettingsWindow.h"
 
-#include <delayimp.h>
-#include <dwmapi.h>
-#include <shellscalingapi.h>
-
 #include <algorithm>
 #include <cmath>
 #include <string>
 
 #include "imgui.h"
-#include "imgui_internal.h"  // GImGui->InputEventsQueue
-#include "backends/imgui_impl_dx11.h"
-#include "backends/imgui_impl_win32.h"
 
 #include "app/AppInfo.h"
 #include "settings/Hotkey.h"
 #include "sys/GetPawnIo.h"
 #include "sys/PickExe.h"
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam,
-                                                             LPARAM lParam);
+#include "ui/Widgets.h"
 
 namespace settings {
 namespace {
 
-using Microsoft::WRL::ComPtr;
+using namespace ui;
 namespace st = stat;
-
-// Colors and metrics from docs/design-mockup.html (logical px).
-constexpr ImU32 kText = IM_COL32(0xEC, 0xEC, 0xEC, 255);
-constexpr ImU32 kText2 = IM_COL32(0xA8, 0xA8, 0xA8, 255);
-constexpr ImU32 kMuted = IM_COL32(0x7C, 0x7C, 0x7C, 255);
-constexpr ImU32 kSurface = IM_COL32(0x26, 0x26, 0x26, 255);
-constexpr ImU32 kNeutral = IM_COL32(0x1E, 0x1E, 0x1E, 255);
-constexpr ImU32 kBorder = IM_COL32(255, 255, 255, 23);
-constexpr ImU32 kBorderStrong = IM_COL32(255, 255, 255, 51);
-constexpr ImU32 kSelected = IM_COL32(255, 255, 255, 33);
-constexpr ImU32 kHover = IM_COL32(255, 255, 255, 15);
-constexpr ImU32 kAccent = IM_COL32(0x3B, 0x82, 0xF6, 255);
-constexpr ImU32 kAccentHover = IM_COL32(0x60, 0x9A, 0xF8, 255);
-constexpr ImU32 kTrack = IM_COL32(0x55, 0x55, 0x55, 255);
-constexpr ImU32 kWarn = IM_COL32(0xFF, 0x8A, 0x80, 255);
-constexpr ImU32 kAmber = IM_COL32(0xF0, 0xB4, 0x5A, 255);
-constexpr ImU32 kAmberBg = IM_COL32(245, 180, 60, 31);
 
 constexpr float kWidth = 720;
 constexpr float kInitialHeight = 500;  // refitted to the content after the first frame
-constexpr float kFont = 13;
-constexpr float kSmall = 12;
-constexpr float kControlH = 28;
-constexpr float kRowGap = 12;
-constexpr float kRadius = 8;
-constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
 // Work a click asks for that mustn't run while ImGui draws (a UAC prompt, a file dialog,
 // a restart): posted to the window and run from Handle.
@@ -79,167 +47,6 @@ constexpr StatGroup kGroups[] = {
 constexpr uint32_t kPresets[] = {kPresetFpsOnly, kPresetEssentials, kPresetAll};
 constexpr const char* kPresetNames[] = {"FPS only", "Essentials", "All"};
 
-// ---- Drawing helpers. Positions are client pixels (one viewport at 0,0). ----
-
-float g_k = 1.0f;  // display scale of the window being drawn
-float K(float px) { return px * g_k; }
-
-ImDrawList* Draw() { return ImGui::GetWindowDrawList(); }
-float TextW(const char* t) { return ImGui::CalcTextSize(t).x; }
-ImU32 Faded(ImU32 c, bool enabled) {
-    return enabled ? c : (c & 0x00FFFFFF) | ((((c >> 24) & 0xFF) * 2 / 5) << 24);
-}
-
-void Text(float x, float y, const char* t, ImU32 c) { Draw()->AddText({x, y}, c, t); }
-// Text centered vertically in a row of height h.
-void TextMid(float x, float rowY, float h, const char* t, ImU32 c) {
-    Text(x, std::round(rowY + (h - ImGui::GetFontSize()) * 0.5f), t, c);
-}
-void TextRight(float right, float rowY, float h, const char* t, ImU32 c) {
-    TextMid(right - TextW(t), rowY, h, t, c);
-}
-
-struct Hit {
-    bool clicked = false, hovered = false, held = false;
-};
-Hit Button(const char* id, float x, float y, float w, float h) {
-    ImGui::SetCursorScreenPos({x, y});
-    Hit r;
-    r.clicked = ImGui::InvisibleButton(id, {std::max(w, 1.0f), std::max(h, 1.0f)});
-    r.hovered = ImGui::IsItemHovered();
-    r.held = ImGui::IsItemActive();
-    return r;
-}
-
-// [A | B | C]: returns the index clicked, or -1. `selected` may be -1 (none lit).
-int Segmented(const char* id, const char* const* labels, int n, int selected, float x, float y) {
-    ImGui::PushID(id);
-    const float pad = K(10), h = K(kControlH), r = K(kRadius);
-    float total = 0;
-    for (int i = 0; i < n; ++i) total += std::round(TextW(labels[i]) + 2 * pad);
-    int clicked = -1;
-    float cx = x;
-    for (int i = 0; i < n; ++i) {
-        const float w = std::round(TextW(labels[i]) + 2 * pad);
-        ImGui::PushID(i);
-        const Hit hit = Button("seg", cx, y, w, h);
-        ImGui::PopID();
-        const ImDrawFlags corners = n == 1 ? ImDrawFlags_RoundAll
-                                    : i == 0 ? ImDrawFlags_RoundLeft
-                                    : i == n - 1 ? ImDrawFlags_RoundRight
-                                                 : ImDrawFlags_RoundNone;
-        if (i == selected) Draw()->AddRectFilled({cx, y}, {cx + w, y + h}, kSelected, r, corners);
-        else if (hit.hovered) Draw()->AddRectFilled({cx, y}, {cx + w, y + h}, kHover, r, corners);
-        if (i > 0) Draw()->AddLine({cx, y + 1}, {cx, y + h - 1}, kBorder);
-        TextMid(cx + pad, y, h, labels[i], i == selected ? kText : kText2);
-        if (hit.clicked) clicked = i;
-        cx += w;
-    }
-    Draw()->AddRect({x, y}, {x + total, y + h}, kBorderStrong, r);
-    ImGui::PopID();
-    return clicked;
-}
-
-// A checkbox and its label; returns true when clicked (and enabled). `dim` draws it faded
-// but leaves it clickable (a stat that can't be read right now).
-bool Check(const char* label, bool value, float x, float y, bool enabled = true, bool dim = false) {
-    const float box = K(14), gap = K(6);
-    const float h = std::max(ImGui::GetFontSize(), box);
-    const Hit hit = Button(label, x, y, box + gap + TextW(label), h);
-    const bool clickable = enabled;
-    enabled = enabled && !dim;  // from here on: how it looks
-    const float by = std::round(y + (h - box) * 0.5f);
-    if (value) {
-        Draw()->AddRectFilled({x, by}, {x + box, by + box}, Faded(kAccent, enabled), K(3));
-        const ImVec2 pts[] = {{x + box * 0.22f, by + box * 0.52f},
-                              {x + box * 0.42f, by + box * 0.72f},
-                              {x + box * 0.78f, by + box * 0.30f}};
-        Draw()->AddPolyline(pts, 3, Faded(IM_COL32_WHITE, enabled), K(1.7f));
-    } else {
-        Draw()->AddRectFilled({x, by}, {x + box, by + box}, kNeutral, K(3));
-        Draw()->AddRect({x, by}, {x + box, by + box},
-                        Faded(hit.hovered && enabled ? kText2 : kBorderStrong, enabled), K(3));
-    }
-    TextMid(x + box + gap, y, h, label, Faded(kText, enabled));
-    return hit.clicked && clickable;
-}
-
-// A slider; returns true when the value changed. The wheel steps it too.
-bool Range(const char* id, int& v, int lo, int hi, int step, float x, float y, float w) {
-    const float h = K(kControlH), r = K(7), track = K(4);
-    const Hit hit = Button(id, x, y, w, h);
-    const float x0 = x + r, x1 = x + w - r, cy = y + h * 0.5f;
-    int nv = v;
-    if (hit.held && x1 > x0) {
-        const float t = std::clamp((ImGui::GetIO().MousePos.x - x0) / (x1 - x0), 0.0f, 1.0f);
-        nv = lo + static_cast<int>(std::lround(t * (hi - lo) / step)) * step;
-    } else if (hit.hovered && ImGui::GetIO().MouseWheel != 0) {
-        nv = v + (ImGui::GetIO().MouseWheel > 0 ? step : -step);
-    }
-    nv = std::clamp(nv, lo, hi);
-    const bool changed = nv != v;
-    v = nv;
-    const float kx = x0 + (x1 - x0) * static_cast<float>(v - lo) / static_cast<float>(hi - lo);
-    Draw()->AddRectFilled({x0, cy - track / 2}, {x1, cy + track / 2}, kTrack, track / 2);
-    Draw()->AddRectFilled({x0, cy - track / 2}, {kx, cy + track / 2}, kAccent, track / 2);
-    Draw()->AddCircleFilled({kx, cy}, r, hit.held || hit.hovered ? kAccentHover : kAccent);
-    return changed;
-}
-
-// A round color button with a ring when selected.
-bool Swatch(const char* id, uint32_t rgb, bool on, float x, float y) {
-    const float d = K(20);
-    const Hit hit = Button(id, x, y, d, d);
-    const ImVec2 c{x + d / 2, y + d / 2};
-    Draw()->AddCircleFilled(c, d / 2, IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255));
-    Draw()->AddCircle(c, d / 2, kBorderStrong, 0, K(1));
-    if (on) Draw()->AddCircle(c, d / 2 + K(3.5f), kAccent, 0, K(2));
-    return hit.clicked;
-}
-
-// A borderless icon button (the text-size reset).
-bool IconButton(const char* id, const char* glyph, float x, float y) {
-    const float s = K(26);
-    const Hit hit = Button(id, x, y, s, s);
-    if (hit.hovered) Draw()->AddRectFilled({x, y}, {x + s, y + s}, kHover, K(6));
-    const ImVec2 t = ImGui::CalcTextSize(glyph);
-    Text(std::round(x + (s - t.x) / 2), std::round(y + (s - t.y) / 2), glyph, kText2);
-    return hit.clicked;
-}
-
-// One key cap; returns its width.
-float KeyCap(const char* text, float x, float y, ImU32 border = kBorderStrong) {
-    const float w = std::round(TextW(text) + K(12)), h = K(20);
-    Draw()->AddRectFilled({x, y}, {x + w, y + h}, kNeutral, K(4));
-    Draw()->AddRect({x, y}, {x + w, y + h}, border, K(4));
-    TextMid(x + K(6), y, h, text, kText);
-    return w;
-}
-
-float SmallLine() { return std::round(K(kSmall) * 1.35f); }
-
-// A small outlined button (Restart as admin, Fix, + Add game); returns true when clicked.
-// Uses the current font.
-bool OutlineButton(const char* label, float x, float y, float* width = nullptr) {
-    const float w = std::round(TextW(label) + K(20)), h = K(26);
-    const Hit hit = Button(label, x, y, w, h);
-    if (hit.hovered) Draw()->AddRectFilled({x, y}, {x + w, y + h}, kHover, K(kRadius));
-    Draw()->AddRect({x, y}, {x + w, y + h}, kBorderStrong, K(kRadius));
-    TextMid(x + K(10), y, h, label, kText);
-    if (width) *width = w;
-    return hit.clicked;
-}
-
-std::string Utf8(const std::wstring& w) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0,
-                                      nullptr, nullptr);
-    std::string s(static_cast<size_t>(std::max(n, 0)), '?');
-    if (n > 0)
-        WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr,
-                            nullptr);
-    return s;
-}
-
 bool SameExe(const std::wstring& a, const std::wstring& b) {
     return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
@@ -254,9 +61,7 @@ void SettingsWindow::Open(HINSTANCE instance, Settings& settings, SettingsListen
                           const SettingsInfo& info) {
     if (hwnd_) {
         info_ = info;
-        if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
-        SetForegroundWindow(hwnd_);
-        RequestFrames();
+        Raise();
         return;
     }
     s_ = &settings;
@@ -265,59 +70,8 @@ void SettingsWindow::Open(HINSTANCE instance, Settings& settings, SettingsListen
     generalOpen_ = false;
     capturing_ = -1;
     captureNote_.clear();
-
-    static bool registered = false;
-    if (!registered) {
-        WNDCLASSEXW wc{sizeof(wc)};
-        wc.style = CS_HREDRAW | CS_VREDRAW;
-        wc.lpfnWndProc = &SettingsWindow::Proc;
-        wc.hInstance = instance;
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        wc.lpszClassName = app::kSettingsClass;
-        registered = RegisterClassExW(&wc) != 0;
-        if (!registered) return;
-    }
-
-    // Open on the monitor with the mouse (where the tray icon or the game is).
-    POINT cursor{};
-    GetCursorPos(&cursor);
-    const HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
-    UINT dpiX = 96, dpiY = 96;
-    GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY);
-    scale_ = static_cast<float>(dpiX) / 96.0f;
-    MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(monitor, &mi);
-    RECT r{0, 0, static_cast<LONG>(S(kWidth)), static_cast<LONG>(S(kInitialHeight))};
-    AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, dpiX);
-    const int w = r.right - r.left, h = r.bottom - r.top;
-    const RECT& wa = mi.rcWork;
-    const int x = wa.left + (wa.right - wa.left - w) / 2;
-    const int y = wa.top + (wa.bottom - wa.top - h) / 3;
-
-    const std::wstring title = std::wstring(app::kAppName) + L" settings";
-    if (!CreateWindowExW(0, app::kSettingsClass, title.c_str(), kStyle, x, y, w, h, nullptr,
-                         nullptr, instance, this)) {
-        hwnd_ = nullptr;
-        return;
-    }
-    // Dark title bar in the window's own surface color.
-    const BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    const COLORREF caption = RGB(0x26, 0x26, 0x26);
-    DwmSetWindowAttribute(hwnd_, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
-    scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
-
-    if (!CreateDevice()) {
-        DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
-        return;
-    }
-    CreateTarget();
-    SetupImGui();
-    ShowWindow(hwnd_, SW_SHOW);
-    SetForegroundWindow(hwnd_);
-    RequestFrames();
+    Create(instance, app::kSettingsClass, std::wstring(app::kAppName) + L" settings", kWidth,
+           kInitialHeight);
 }
 
 void SettingsWindow::Close() {
@@ -328,27 +82,7 @@ void SettingsWindow::Close() {
         picker_ = nullptr;
     }
     if (capturing_ >= 0) EndCapture();
-    if (imgui_) {
-        ImGui::SetCurrentContext(imgui_);
-        ImGui_ImplDX11_Shutdown();
-        ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext(imgui_);
-        imgui_ = nullptr;
-        regular_ = semibold_ = nullptr;
-    }
-    rtv_.Reset();
-    swap_.Reset();
-    if (context_) {
-        context_->ClearState();
-        context_->Flush();
-    }
-    context_.Reset();
-    device_.Reset();
-    // The shader compiler (4 MB) only built ImGui's two shaders. Unmap it until next time.
-    __FUnloadDelayLoadedDLL2("D3DCOMPILER_47.dll");
-    const HWND h = hwnd_;
-    hwnd_ = nullptr;
-    DestroyWindow(h);
+    Destroy();
     if (listener_) listener_->OnSettingsClosed();
 }
 
@@ -357,258 +91,47 @@ void SettingsWindow::Refresh(const SettingsInfo& info) {
     if (hwnd_) RequestFrames();
 }
 
-// ---- D3D11 (WARP) and ImGui ----
-
-bool SettingsWindow::CreateDevice() {
-    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
-    // WARP: software rendering, so no GPU driver is loaded into the process.
-    return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels,
-                                       static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION,
-                                       &device_, nullptr, &context_));
-}
-
-void SettingsWindow::CreateTarget() {
-    ComPtr<IDXGIDevice> dxgi;
-    ComPtr<IDXGIAdapter> adapter;
-    ComPtr<IDXGIFactory2> factory;
-    if (FAILED(device_.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
-        FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
-        return;
-    DXGI_SWAP_CHAIN_DESC1 d{};
-    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    d.SampleDesc.Count = 1;
-    d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    d.BufferCount = 2;
-    d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    if (FAILED(factory->CreateSwapChainForHwnd(device_.Get(), hwnd_, &d, nullptr, nullptr, &swap_)))
-        return;
-    factory->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER);
-    ComPtr<ID3D11Texture2D> back;
-    if (SUCCEEDED(swap_->GetBuffer(0, IID_PPV_ARGS(&back))))
-        device_->CreateRenderTargetView(back.Get(), nullptr, &rtv_);
-}
-
-void SettingsWindow::ResizeTarget() {
-    if (!swap_) return;
-    context_->OMSetRenderTargets(0, nullptr, nullptr);  // a bound target blocks the resize
-    rtv_.Reset();
-    if (FAILED(swap_->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, 0))) return;
-    ComPtr<ID3D11Texture2D> back;
-    if (SUCCEEDED(swap_->GetBuffer(0, IID_PPV_ARGS(&back))))
-        device_->CreateRenderTargetView(back.Get(), nullptr, &rtv_);
-}
-
-void SettingsWindow::SetupImGui() {
-    IMGUI_CHECKVERSION();
-    imgui_ = ImGui::CreateContext();
-    ImGui::SetCurrentContext(imgui_);
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;  // nothing written to disk
-    io.LogFilename = nullptr;
-
-    char windows[MAX_PATH] = {};
-    GetWindowsDirectoryA(windows, MAX_PATH);
-    const std::string fonts = std::string(windows) + "\\Fonts\\";
-    auto font = [&](const char* file, const ImFontConfig* cfg = nullptr) -> ImFont* {
-        const std::string path = fonts + file;
-        if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
-        return io.Fonts->AddFontFromFileTTF(path.c_str(), kFont, cfg);
-    };
-    regular_ = font("segoeui.ttf");
-    if (regular_) {
-        ImFontConfig merge;
-        merge.MergeMode = true;  // symbols such as ↺ that Segoe UI lacks
-        font("seguisym.ttf", &merge);
-    } else {
-        regular_ = io.Fonts->AddFontDefault();
-    }
-    semibold_ = font("seguisb.ttf");
-    if (!semibold_) semibold_ = regular_;
-    io.FontDefault = regular_;
-
-    ImGui_ImplWin32_Init(hwnd_);
-    ImGui_ImplDX11_Init(device_.Get(), context_.Get());
-    ApplyScale();
-}
-
-void SettingsWindow::ApplyScale() {
-    if (!imgui_) return;
-    ImGui::SetCurrentContext(imgui_);
-    ImGuiStyle& style = ImGui::GetStyle();
-    style = ImGuiStyle();
-    auto c = [](ImU32 u) { return ImGui::ColorConvertU32ToFloat4(u); };
-    style.Colors[ImGuiCol_WindowBg] = c(kSurface);
-    style.Colors[ImGuiCol_PopupBg] = c(kNeutral);
-    style.Colors[ImGuiCol_Text] = c(kText);
-    style.Colors[ImGuiCol_TextDisabled] = c(kMuted);
-    style.Colors[ImGuiCol_Border] = c(kBorderStrong);
-    style.Colors[ImGuiCol_FrameBg] = c(kSurface);
-    style.Colors[ImGuiCol_FrameBgHovered] = c(IM_COL32(0x2E, 0x2E, 0x2E, 255));
-    style.Colors[ImGuiCol_FrameBgActive] = c(IM_COL32(0x2E, 0x2E, 0x2E, 255));
-    style.Colors[ImGuiCol_Button] = c(kSurface);
-    style.Colors[ImGuiCol_ButtonHovered] = c(IM_COL32(0x2E, 0x2E, 0x2E, 255));
-    style.Colors[ImGuiCol_ButtonActive] = c(IM_COL32(0x33, 0x33, 0x33, 255));
-    style.Colors[ImGuiCol_Header] = c(kSelected);
-    style.Colors[ImGuiCol_HeaderHovered] = c(kHover);
-    style.Colors[ImGuiCol_HeaderActive] = c(kSelected);
-    style.WindowBorderSize = 0;
-    style.PopupBorderSize = 1;
-    style.FrameBorderSize = 1;
-    style.FrameRounding = kRadius;
-    style.PopupRounding = 6;
-    style.ItemSpacing = {8, 4};
-    style.WindowPadding = {6, 6};
-    style.FontSizeBase = kFont;
-    style.ScaleAllSizes(scale_);
-    style.FontScaleDpi = scale_;
-}
-
-void SettingsWindow::RequestFrames(int n) {
-    pendingFrames_ = std::max(pendingFrames_, n);
-    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
-}
-
-void SettingsWindow::RenderFrame() {
-    if (!imgui_ || !rtv_) return;
-    ImGui::SetCurrentContext(imgui_);
-    ImGui_ImplDX11_NewFrame();
-    ImGui_ImplWin32_NewFrame();
-    ImGui::NewFrame();
-    Build();
-    ImGui::Render();
-    const ImVec4 bg = ImGui::ColorConvertU32ToFloat4(kSurface);
-    const float clear[4] = {bg.x, bg.y, bg.z, 1.0f};
-    context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
-    context_->ClearRenderTargetView(rtv_.Get(), clear);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    swap_->Present(1, 0);
-    FitHeight(contentHeight_);
-    // ImGui takes queued input one button change per frame. Keep drawing until it has taken
-    // all of it, or a quick click arriving with other input waits for the next mouse move.
-    if (!GImGui->InputEventsQueue.empty()) RequestFrames(1);
-}
-
-void SettingsWindow::FitHeight(float contentHeight) {
-    RECT client{};
-    GetClientRect(hwnd_, &client);
-    const LONG want = static_cast<LONG>(std::ceil(contentHeight));
-    if (want == client.bottom || want <= 0) return;
-    const UINT dpi = GetDpiForWindow(hwnd_);
-    RECT r{0, 0, client.right, want};
-    AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, dpi);
-    RECT win{};
-    GetWindowRect(hwnd_, &win);
-    int top = win.top;
-    // Growing (General opened) must not push the bottom off the screen.
-    MONITORINFO mi{sizeof(mi)};
-    if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi))
-        top = std::max<int>(mi.rcWork.top, std::min<int>(top, mi.rcWork.bottom - (r.bottom - r.top)));
-    SetWindowPos(hwnd_, nullptr, win.left, top, r.right - r.left, r.bottom - r.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-    RequestFrames(2);
-}
-
 // ---- Messages ----
 
-LRESULT CALLBACK SettingsWindow::Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_NCCREATE) {
-        auto* self = static_cast<SettingsWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-        self->hwnd_ = hwnd;
+bool SettingsWindow::BeforeImGui(UINT msg, WPARAM wp, LPARAM, LRESULT& result) {
+    // Typing a new hotkey: the keys go to the capture, not to ImGui.
+    if (capturing_ < 0) return false;
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+        CaptureKey(static_cast<UINT>(wp));
+        RequestFrames();
+        result = 0;
+        return true;
     }
-    auto* self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (self && self->hwnd_ == hwnd) return self->Handle(msg, wp, lp);
-    return DefWindowProcW(hwnd, msg, wp, lp);
+    if (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR || msg == WM_SYSCHAR) {
+        result = 0;
+        return true;
+    }
+    return false;
 }
 
-LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
-    // Typing a new hotkey: the keys go to the capture, not to ImGui.
-    if (capturing_ >= 0) {
-        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
-            CaptureKey(static_cast<UINT>(wp));
-            RequestFrames();
-            return 0;
-        }
-        if (msg == WM_KEYUP || msg == WM_SYSKEYUP || msg == WM_CHAR || msg == WM_SYSCHAR) return 0;
-    }
+void SettingsWindow::OnDeactivate() {
+    if (capturing_ >= 0) EndCapture();
+}
 
-    if (imgui_) {
-        ImGui::SetCurrentContext(imgui_);
-        if (ImGui_ImplWin32_WndProcHandler(hwnd_, msg, wp, lp)) {
-            RequestFrames();
-            return TRUE;
-        }
-    }
-
+bool SettingsWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result) {
     switch (msg) {
-        case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
-        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
-        case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP:
-        case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR:
-        case WM_SETFOCUS: case WM_KILLFOCUS:
-            RequestFrames();
-            break;
-
-        case WM_SYSKEYDOWN:
-            RequestFrames();
-            break;
-
-        case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE && capturing_ >= 0) EndCapture();
-            RequestFrames();
-            break;
-
-        case WM_SIZE:
-            if (wp != SIZE_MINIMIZED) {
-                ResizeTarget();
-                RequestFrames();
-            }
-            return 0;
-
-        case WM_DPICHANGED: {
-            scale_ = static_cast<float>(HIWORD(wp)) / 96.0f;
-            const RECT* r = reinterpret_cast<const RECT*>(lp);
-            SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-            ApplyScale();
-            RequestFrames();
-            return 0;
-        }
-
-        case WM_ERASEBKGND:
-            return 1;
-
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            BeginPaint(hwnd_, &ps);
-            EndPaint(hwnd_, &ps);
-            // Draw only while there is something to settle after input, then stop.
-            if (pendingFrames_ > 0) {
-                --pendingFrames_;
-                RenderFrame();
-                if (pendingFrames_ > 0 && hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
-            }
-            return 0;
-        }
-
-        case WM_CLOSE:
-            Close();
-            return 0;
-
         case kMsgLater:
             RunLater(wp, lp);
-            return 0;
+            result = 0;
+            return true;
 
         case WM_COPYDATA:  // the file picker's answer
             if (const std::wstring exe = sys::pickexe::FromCopyData(reinterpret_cast<const COPYDATASTRUCT*>(lp));
                 !exe.empty()) {
                 AddExcluded(exe);
                 RequestFrames();
-                return TRUE;
+                result = TRUE;
+            } else {
+                result = FALSE;
             }
-            return FALSE;
+            return true;
     }
-    return DefWindowProcW(hwnd_, msg, wp, lp);
+    return false;
 }
 
 void SettingsWindow::Later(WPARAM action, LPARAM arg) { PostMessageW(hwnd_, kMsgLater, action, arg); }
@@ -706,8 +229,7 @@ void SettingsWindow::Edited(bool hotkeys) {
 
 // ---- The UI ----
 
-void SettingsWindow::Build() {
-    g_k = scale_;
+float SettingsWindow::Build() {
     ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos({0, 0});
     ImGui::SetNextWindowSize(io.DisplaySize);
@@ -728,7 +250,7 @@ void SettingsWindow::Build() {
     const float bottom = General(top, w);
 
     ImGui::End();
-    contentHeight_ = bottom;  // the window is refitted after this frame is shown
+    return bottom;  // the window is refitted after this frame is shown
 }
 
 // Only while a stat that needs admin rights is shown and can't be read (FPS, CPU temp).
@@ -1041,15 +563,15 @@ float SettingsWindow::General(float y, float w) {
     const float colW = (w - K(32) - colGap) / 2;
     const float checkH = std::max(ImGui::GetFontSize(), K(14));
 
-    // Left: startup. The session summary arrives in M7, so it is shown but not clickable.
+    // Left: startup and the session summary.
     float ly = StartWithWindows(px, cy);
-    if (Check("Show session summary after a game", s.sessionSummary, px, ly, false)) {
+    if (Check("Show session summary after a game", s.sessionSummary, px, ly)) {
         s.sessionSummary = !s.sessionSummary;
         Edited();
     }
     ly += checkH + K(4);
     ImGui::PushFont(regular_, kSmall);
-    Text(px + K(20), ly, "Arrives in M7", kMuted);
+    Text(px + K(20), ly, "When a game you played for 2 minutes or more closes", kMuted);
     ly += SmallLine();
     ImGui::PopFont();
 

@@ -9,6 +9,7 @@ inline constexpr wchar_t kSingleInstanceMutex[] = L"Local\\ideOverlay.SingleInst
 inline constexpr wchar_t kControllerClass[] = L"ideOverlay.Controller";
 inline constexpr wchar_t kOverlayClass[] = L"ideOverlay.Overlay";
 inline constexpr wchar_t kSettingsClass[] = L"ideOverlay.Settings";
+inline constexpr wchar_t kSummaryClass[] = L"ideOverlay.Summary";
 inline constexpr wchar_t kEtwSessionName[] = L"ideOverlay";  // our ETW session for frame data
 
 // Command-line arguments for an elevated restart (see main.cpp). The task's own argument

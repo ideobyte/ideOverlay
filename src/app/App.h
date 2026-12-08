@@ -3,7 +3,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "frames/FrameTracker.h"
@@ -15,6 +17,7 @@
 #include "settings/SettingsWindow.h"
 #include "sys/Autostart.h"
 #include "sys/Tray.h"
+#include "ui/SummaryWindow.h"
 
 namespace app {
 
@@ -57,6 +60,7 @@ private:
     void RestartElevated(bool installTask);   // one UAC prompt; this copy exits if accepted
     void NoteRecentGame();                    // the measured game, for Excluded games' Add menu
     void SetStartWithWindows(bool on);
+    void OnSessionEnded(frames::SessionResult session);
     void RefreshAutostart();
 
     // Exclusive fullscreen and excluded games, checked from Tick.
@@ -116,6 +120,14 @@ private:
     std::vector<std::wstring> recentGames_;  // measured this session, newest first
     frames::Status lastStatus_ = frames::Status::Off;
     uint32_t lastPid_ = 0;
+
+    // Session summaries (M7): sensor peaks per game while it is measured, and the last one.
+    struct Peaks {
+        float gpuTemp = kNA, cpuTemp = kNA, vramGB = kNA;
+    };
+    std::unordered_map<uint32_t, Peaks> peaks_;
+    std::optional<ui::SessionSummary> lastSession_;
+    ui::SummaryWindow summaryWindow_;
 
     // A game in exclusive fullscreen (SHQueryUserNotificationState), checked once a second.
     bool exclusive_ = false;

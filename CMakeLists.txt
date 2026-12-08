@@ -56,6 +56,7 @@ add_executable(ideOverlay WIN32
     src/app/App.cpp
     src/frames/FrameHistory.cpp
     src/frames/FrameTracker.cpp
+    src/frames/Session.cpp
     src/overlay/Effects.cpp
     src/overlay/Layout.cpp
     src/overlay/OverlayWindow.cpp
@@ -73,6 +74,9 @@ add_executable(ideOverlay WIN32
     src/sys/PickExe.cpp
     src/sys/Monitors.cpp
     src/sys/Tray.cpp
+    src/ui/ImGuiWindow.cpp
+    src/ui/SummaryWindow.cpp
+    src/ui/Widgets.cpp
     res/app.manifest
     res/app.rc  # PawnIO's AMD module (third_party/pawnio-modules)
 )

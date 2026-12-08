@@ -11,6 +11,11 @@
 #include "sys/Elevation.h"
 #include "sys/GetPawnIo.h"
 #include "sys/PickExe.h"
+#ifndef NDEBUG
+#include <algorithm>
+#include <cmath>
+#include "ui/SummaryWindow.h"
+#endif
 
 namespace {
 
@@ -23,6 +28,7 @@ struct Args {
     HWND pawnIoFor = nullptr; // a PawnIO download helper reporting to this window...
     UINT pawnIoMsg = 0;       // ...with this message
     bool openSettings = false;
+    bool demoSummary = false; // debug builds: show the session summary with made-up data
 };
 
 Args ParseArgs() {
@@ -36,6 +42,7 @@ Args ParseArgs() {
         else if (!wcscmp(s, app::kArgInstallTask)) a.installTask = true;
         else if (!wcscmp(s, app::kArgRemoveTask)) a.removeTask = true;
         else if (!wcscmp(s, app::kArgOpenSettings)) a.openSettings = true;
+        else if (!wcscmp(s, L"--demo-summary")) a.demoSummary = true;
         else if (!wcscmp(s, sys::pickexe::kArg) && i + 1 < argc)
             a.pickFor = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(_wcstoui64(argv[++i], nullptr, 10)));
         else if (!wcscmp(s, sys::getpawnio::kArg) && i + 2 < argc) {
@@ -69,6 +76,44 @@ bool HandOffToTask() {
     return ran;
 }
 
+#ifndef NDEBUG
+// Debug builds: the session summary with a made-up 47-minute session (a pause, a dip, some
+// stutters), for working on its look without playing a game.
+void DemoSummary(HINSTANCE instance) {
+    ui::SessionSummary s;
+    frames::SessionResult& r = s.session;
+    r.exe = L"Cyberpunk2077.exe";
+    GetSystemTimeAsFileTime(&r.end);
+    const uint64_t end = (static_cast<uint64_t>(r.end.dwHighDateTime) << 32) | r.end.dwLowDateTime;
+    const uint64_t start = end - 47ull * 60 * 10'000'000;
+    r.start = {static_cast<DWORD>(start), static_cast<DWORD>(start >> 32)};
+    for (int i = 0; i < 47 * 60; ++i) {
+        double fps = 142 + 9 * std::sin(i / 40.0) + 4 * std::sin(i / 7.0);
+        if (i >= 900 && i < 1080) fps = 0;                     // a 3-minute pause
+        if (i >= 1700 && i < 1820) fps -= 45;                  // a heavy scene
+        if (i % 377 == 0 && fps > 0) fps -= 60;                // a hitch
+        r.perSecond.push_back(static_cast<uint16_t>(std::max(0.0, fps)));
+    }
+    r.playedSeconds = 44 * 60;
+    r.frames = 375000;
+    r.avgFps = 141.7f;
+    r.low1 = 96.2f;
+    r.low01 = 61.4f;
+    r.stutters = 12;
+    s.gpuTempPeak = 71;
+    s.cpuTempPeak = 78;
+    s.vramPeakGB = 9.4f;
+
+    ui::SummaryWindow window;
+    window.Show(instance, s, true);
+    MSG msg;
+    while (window.IsOpen() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+#endif
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
@@ -91,6 +136,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         return 0;
     }
+
+#ifndef NDEBUG
+    if (args.demoSummary) {
+        DemoSummary(instance);
+        return 0;
+    }
+#endif
 
     // Started elevated by a copy that is about to exit: wait until it has, so its
     // single-instance lock and hotkeys are free.

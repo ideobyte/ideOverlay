@@ -43,6 +43,7 @@ enum MenuId : UINT {
     kMenuShowHide = 1002,
     kMenuLock = 1003,
     kMenuSettings = 1004,
+    kMenuLastSession = 1005,
     kMenuLayout = 1100,     // + Layout
     kMenuPreset = 1200,     // + 0..2
     kMenuStat = 1220,       // + bit index
@@ -61,6 +62,9 @@ constexpr int kBackgrounds[] = {0, 25, 50, 62, 75, 100};
 constexpr int kEdges[] = {0, 8, 16, 32, 64};
 constexpr uint32_t kPresets[] = {settings::kPresetFpsOnly, settings::kPresetEssentials,
                                  settings::kPresetAll};
+
+// A session shorter than this (launchers, menus, a quick look) gets no summary.
+constexpr double kMinSessionSeconds = 120;
 
 // Shown while the settings window is open and no game runs, so every frame stat has a
 // value to judge the look by (PLAN.md).
@@ -104,6 +108,7 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 
 App::~App() {
     settingsWindow_.Close();
+    summaryWindow_.Close();
     if (pawnIoHelper_) {
         // A download stops with the app; an open installer is left to finish.
         if (pawnIo_ == settings::PawnIoGet::Downloading) TerminateProcess(pawnIoHelper_, 0);
@@ -172,6 +177,7 @@ bool App::Init(HINSTANCE instance, const StartOptions& options) {
     sensors_.SetWanted(SensorStats());
     sensors_.Start(controller_, WM_APP_SENSORS);
     frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
+    frames_.SetRecording(settings_.sessionSummary);
     frames_.Start(kEtwSessionName);
 
     Redraw(true);
@@ -299,6 +305,7 @@ void App::ShowTrayMenu(POINT pt) {
     if (!excludedNoTemp_.empty() && settings_.Has(st::CpuTemp))
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, (L"CPU temp off: " + excludedNoTemp_ + L" is excluded").c_str());
     Item(menu, kMenuLock, L"Lock to this game" + keys(settings::Action::Lock), frameInfo_.locked);
+    if (lastSession_) AppendMenuW(menu, MF_STRING, kMenuLastSession, L"Last session summary\u2026");
     Separator(menu);
     Item(menu, kMenuExit, L"Exit", false);
 
@@ -325,6 +332,10 @@ void App::OnMenuCommand(UINT id) {
     }
     if (id == kMenuSettings) {
         OpenSettings();
+        return;
+    }
+    if (id == kMenuLastSession) {
+        if (lastSession_) summaryWindow_.Show(instance_, *lastSession_, true);
         return;
     }
     if (id == kMenuShowHide) s.visible = !s.visible;
@@ -369,6 +380,8 @@ void App::SettingsChanged() {
     ++settingsRev_;
     sensors_.SetWanted(SensorStats());
     frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
+    frames_.SetRecording(settings_.sessionSummary);
+    if (!settings_.sessionSummary) peaks_.clear();
     UpdateTimers();
     Redraw(true);
     settingsWindow_.Refresh(Info());
@@ -653,6 +666,8 @@ void App::UpdateGameMonitor() {
 }
 
 bool App::WantFrames() const {
+    // Session summaries record every game, shown or not.
+    if (settings_.sessionSummary) return true;
     return settings_.visible &&
            (settings_.stats & (st::Fps | st::FrameTime | st::Lows | st::Graph)) != 0;
 }
@@ -671,6 +686,7 @@ std::wstring App::FrameStatusText() const {
 
 void App::PullFrames() {
     frameInfo_ = frames_.Latest();
+    for (frames::SessionResult& ended : frames_.TakeEnded()) OnSessionEnded(std::move(ended));
     const frames::FrameValues& f = frameInfo_;
     if (f.status != lastStatus_ || f.pid != lastPid_) {
         lastStatus_ = f.status;
@@ -718,6 +734,26 @@ void App::PullFrames() {
         ++snapshot_.frameTimesRev;
     }
 }
+void App::OnSessionEnded(frames::SessionResult session) {
+    ui::SessionSummary summary;
+    if (auto it = peaks_.find(session.pid); it != peaks_.end()) {
+        summary.gpuTempPeak = it->second.gpuTemp;
+        summary.cpuTempPeak = it->second.cpuTemp;
+        summary.vramPeakGB = it->second.vramGB;
+        peaks_.erase(it);
+    }
+    double minSeconds = kMinSessionSeconds;
+#ifndef NDEBUG
+    // Debug builds: IDEOVERLAY_MIN_SESSION=<seconds> for looking at the window without a long game.
+    wchar_t env[16];
+    if (GetEnvironmentVariableW(L"IDEOVERLAY_MIN_SESSION", env, 16) > 0) minSeconds = _wtof(env);
+#endif
+    if (!settings_.sessionSummary || session.playedSeconds < minSeconds) return;
+    summary.session = std::move(session);
+    lastSession_ = std::move(summary);
+    summaryWindow_.Show(instance_, *lastSession_, false);
+}
+
 void App::NoteRecentGame() {
     if (!frameInfo_.pid || frameInfo_.process.empty()) return;
     std::erase(recentGames_, frameInfo_.process);
@@ -756,6 +792,16 @@ void App::OnSensors() {
     if (changed) {
         ++s.valuesRev;
         Redraw(false);
+    }
+    // Peaks for the session summary, while a game is measured.
+    if (settings_.sessionSummary && frameInfo_.pid) {
+        Peaks& p = peaks_[frameInfo_.pid];
+        auto peak = [](float& dst, float v) {
+            if (!std::isnan(v) && (std::isnan(dst) || v > dst)) dst = v;
+        };
+        peak(p.gpuTemp, v.gpuTemp);
+        peak(p.cpuTemp, v.cpuTemp);
+        peak(p.vramGB, v.vramUsedGB);
     }
 }
 
