@@ -66,6 +66,9 @@ add_executable(ideOverlay WIN32
     src/settings/Hotkey.cpp
     src/settings/SettingsFile.cpp
     src/settings/SettingsWindow.cpp
+    src/sys/Autostart.cpp
+    src/sys/Elevation.cpp
+    src/sys/PickExe.cpp
     src/sys/Monitors.cpp
     src/sys/Tray.cpp
     res/app.manifest
@@ -84,7 +87,7 @@ target_compile_definitions(ideOverlay PRIVATE
 target_compile_options(ideOverlay PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /arch:AVX2)
 
 target_link_libraries(ideOverlay PRIVATE
-    d2d1 dwrite user32 gdi32 shell32 shcore ole32 pdh
+    d2d1 dwrite user32 gdi32 shell32 shcore ole32 oleaut32 pdh taskschd
 )
 
 target_link_options(ideOverlay PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)

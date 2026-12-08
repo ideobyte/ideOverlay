@@ -2,6 +2,8 @@
 #include <d2d1.h>
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 // The user's choices. Defaults and value lists come from PLAN.md (locked design).
 // Saved to settings.ini (SettingsFile); a missing or bad value falls back to its default.
@@ -73,6 +75,14 @@ struct Hotkey {
     bool operator==(const Hotkey&) const = default;
 };
 
+// A game whose anti-cheat might object (PLAN.md, "Anti-cheat"). Applies while its process runs.
+struct ExcludedGame {
+    std::wstring exe;        // file name, e.g. eldenring.exe; matched without regard to case
+    bool hide = true;        // hide the overlay
+    bool noCpuTemp = false;  // stop reading CPU temperature (acted on in M6)
+    bool operator==(const ExcludedGame&) const = default;
+};
+
 enum class Action : uint8_t { ShowHide, SwitchLayout, Lock, OpenSettings, Count };
 inline constexpr int kActionCount = static_cast<int>(Action::Count);
 
@@ -88,8 +98,9 @@ struct Settings {
     Corner corner = Corner::TopRight;
     int edgePx = 8;            // 0..64 at 100% scaling
     int monitor = kMonitorGame;  // or 0 = primary, then left to right
-    bool otherMonitorIfExclusive = true;  // acted on in M5
+    bool otherMonitorIfExclusive = true;
     bool sessionSummary = false;          // acted on in M7
+    std::vector<ExcludedGame> excluded;
 
     // All on Alt+Shift (MOD_ALT | MOD_SHIFT = 0x0005). Global hotkeys take their keys from every
     // other app, and the Ctrl+Shift letters are common app shortcuts (VS Code's Command

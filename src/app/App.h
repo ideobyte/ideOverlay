@@ -13,9 +13,16 @@
 #include "sensors/SensorThread.h"
 #include "settings/Settings.h"
 #include "settings/SettingsWindow.h"
+#include "sys/Autostart.h"
 #include "sys/Tray.h"
 
 namespace app {
+
+// How this copy was started (see main.cpp).
+struct StartOptions {
+    bool installTask = false;   // elevated on request to set up Start with Windows
+    bool openSettings = false;  // restarted from the settings window: open it again
+};
 
 // Owns the hidden controller window (tray, timers, hotkeys, broadcasts) and wires the
 // pieces together.
@@ -26,7 +33,7 @@ public:
     App(const App&) = delete;
     App& operator=(const App&) = delete;
 
-    bool Init(HINSTANCE instance);
+    bool Init(HINSTANCE instance, const StartOptions& options);
     int Run();
 
 private:
@@ -46,10 +53,23 @@ private:
     settings::SettingsInfo Info() const;
     void UpdateGameMonitor();
 
+    // Admin rights and Start with Windows (PLAN.md).
+    void RestartElevated(bool installTask);   // one UAC prompt; this copy exits if accepted
+    void NoteRecentGame();                    // the measured game, for Excluded games' Add menu
+    void SetStartWithWindows(bool on);
+    void RefreshAutostart();
+
+    // Exclusive fullscreen and excluded games, checked from Tick.
+    void CheckExclusive(ULONGLONG now);
+    void CheckExcluded(ULONGLONG now);
+    bool Hidden() const { return !settings_.visible || settings_.stats == 0 || !excludedHide_.empty(); }
+
     // settings::SettingsListener
     void OnSettingsEdited(bool hotkeysChanged) override;
     void OnHotkeyCapture(bool capturing) override;
     void OnSettingsClosed() override;
+    void OnRestartAsAdmin() override;
+    void OnStartWithWindows(bool on) override;
     void UpdateTimers();
     void Tick();
     void OnSensors();
@@ -86,6 +106,22 @@ private:
     uint32_t gameMonitorPid_ = 0;
     ULONGLONG gameMonitorAt_ = 0;
     bool gameMonitorStale_ = true;
+
+    bool elevated_ = false;
+    sys::autostart::Info autostart_;  // read when settings opens, and after a change
+    std::vector<std::wstring> recentGames_;  // measured this session, newest first
+    frames::Status lastStatus_ = frames::Status::Off;
+    uint32_t lastPid_ = 0;
+
+    // A game in exclusive fullscreen (SHQueryUserNotificationState), checked once a second.
+    bool exclusive_ = false;
+    HMONITOR exclusiveMonitor_ = nullptr;
+    ULONGLONG exclusiveAt_ = 0;
+
+    // An excluded game that hides the overlay is running (its exe name), checked every 2 s
+    // while the list isn't empty.
+    std::wstring excludedHide_;
+    ULONGLONG excludedAt_ = 0;
     Snapshot snapshot_;
     frames::FrameTracker frames_;
     frames::FrameValues frameInfo_;  // latest, for the tray menu

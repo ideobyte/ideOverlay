@@ -25,6 +25,41 @@ constexpr const char* kActionKeys[kActionCount] = {"show_hide", "switch_layout",
                                                    "open_settings"};
 static_assert(std::size(kColorKeys) == kValueColorCount);
 
+constexpr char kExcludedSection[] = "excluded_games";
+
+std::wstring FromUtf8(std::string_view s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(std::max(n, 0)), L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+std::string ToUtf8(const std::wstring& w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(std::max(n, 0)), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
+std::string_view Trim(std::string_view s);
+
+// eldenring.exe=hide,no_cpu_temp. An empty value keeps the game listed with nothing applied.
+void ApplyExcluded(Settings& s, std::string_view exe, std::string_view v) {
+    if (exe.empty() || exe.find_first_of("\\/:") != std::string_view::npos) return;
+    ExcludedGame g{FromUtf8(exe), false, false};
+    while (!v.empty()) {
+        const size_t comma = v.find(',');
+        const std::string_view flag = Trim(v.substr(0, comma));
+        if (flag == "hide") g.hide = true;
+        else if (flag == "no_cpu_temp") g.noCpuTemp = true;
+        if (comma == std::string_view::npos) break;
+        v.remove_prefix(comma + 1);
+    }
+    for (const ExcludedGame& e : s.excluded)
+        if (CompareStringOrdinal(e.exe.c_str(), -1, g.exe.c_str(), -1, TRUE) == CSTR_EQUAL) return;
+    s.excluded.push_back(std::move(g));
+}
+
 std::string_view Trim(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
@@ -147,6 +182,14 @@ std::string Render(const Settings& s) {
     line("session_summary", s.sessionSummary ? "1" : "0");
     out += "\r\n[hotkeys]\r\n";
     for (int i = 0; i < kActionCount; ++i) line(kActionKeys[i], HotkeyText(s.hotkeys[i]));
+    out += "\r\n[";
+    out += kExcludedSection;
+    out += "]\r\n; game.exe=hide,no_cpu_temp (either, both, or nothing)\r\n";
+    for (const ExcludedGame& g : s.excluded) {
+        std::string flags = g.hide ? "hide" : "";
+        if (g.noCpuTemp) flags += flags.empty() ? "no_cpu_temp" : ",no_cpu_temp";
+        line(ToUtf8(g.exe).c_str(), flags);
+    }
     return out;
 }
 
@@ -183,15 +226,23 @@ bool Load(Settings& s) {
 
     std::string_view rest(text);
     if (rest.starts_with("\xEF\xBB\xBF")) rest.remove_prefix(3);  // UTF-8 BOM, if an editor added one
+    std::string_view section;
     while (!rest.empty()) {
         const size_t nl = rest.find('\n');
         const std::string_view raw = rest.substr(0, nl);
         rest.remove_prefix(nl == std::string_view::npos ? rest.size() : nl + 1);
         const std::string_view l = Trim(raw);
-        if (l.empty() || l.front() == ';' || l.front() == '#' || l.front() == '[') continue;
+        if (l.empty() || l.front() == ';' || l.front() == '#') continue;
+        if (l.front() == '[') {
+            const size_t close = l.find(']');
+            section = Trim(l.substr(1, close == std::string_view::npos ? l.size() - 1 : close - 1));
+            continue;
+        }
         const size_t eq = l.find('=');
         if (eq == std::string_view::npos) continue;
-        Apply(s, Trim(l.substr(0, eq)), Trim(l.substr(eq + 1)));
+        // Game names are keys only in their own section, so a game can't clash with a setting.
+        if (section == kExcludedSection) ApplyExcluded(s, Trim(l.substr(0, eq)), Trim(l.substr(eq + 1)));
+        else Apply(s, Trim(l.substr(0, eq)), Trim(l.substr(eq + 1)));
     }
     return true;
 }

@@ -15,6 +15,7 @@
 
 #include "app/AppInfo.h"
 #include "settings/Hotkey.h"
+#include "sys/PickExe.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam,
                                                              LPARAM lParam);
@@ -39,6 +40,8 @@ constexpr ImU32 kAccent = IM_COL32(0x3B, 0x82, 0xF6, 255);
 constexpr ImU32 kAccentHover = IM_COL32(0x60, 0x9A, 0xF8, 255);
 constexpr ImU32 kTrack = IM_COL32(0x55, 0x55, 0x55, 255);
 constexpr ImU32 kWarn = IM_COL32(0xFF, 0x8A, 0x80, 255);
+constexpr ImU32 kAmber = IM_COL32(0xF0, 0xB4, 0x5A, 255);
+constexpr ImU32 kAmberBg = IM_COL32(245, 180, 60, 31);
 
 constexpr float kWidth = 720;
 constexpr float kInitialHeight = 500;  // refitted to the content after the first frame
@@ -48,6 +51,11 @@ constexpr float kControlH = 28;
 constexpr float kRowGap = 12;
 constexpr float kRadius = 8;
 constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+// Work a click asks for that mustn't run while ImGui draws (a UAC prompt, a file dialog,
+// a restart): posted to the window and run from Handle.
+constexpr UINT kMsgLater = WM_APP + 50;
+enum LaterAction : WPARAM { kLaterRestartAdmin, kLaterStartOn, kLaterStartOff, kLaterBrowse };
 
 constexpr const char* kActionNames[kActionCount] = {"Show / hide", "Switch layout",
                                                     "Lock to game", "Open settings"};
@@ -204,6 +212,32 @@ float KeyCap(const char* text, float x, float y, ImU32 border = kBorderStrong) {
 
 float SmallLine() { return std::round(K(kSmall) * 1.35f); }
 
+// A small outlined button (Restart as admin, Fix, + Add game); returns true when clicked.
+// Uses the current font.
+bool OutlineButton(const char* label, float x, float y, float* width = nullptr) {
+    const float w = std::round(TextW(label) + K(20)), h = K(26);
+    const Hit hit = Button(label, x, y, w, h);
+    if (hit.hovered) Draw()->AddRectFilled({x, y}, {x + w, y + h}, kHover, K(kRadius));
+    Draw()->AddRect({x, y}, {x + w, y + h}, kBorderStrong, K(kRadius));
+    TextMid(x + K(10), y, h, label, kText);
+    if (width) *width = w;
+    return hit.clicked;
+}
+
+std::string Utf8(const std::wstring& w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0,
+                                      nullptr, nullptr);
+    std::string s(static_cast<size_t>(std::max(n, 0)), '?');
+    if (n > 0)
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr,
+                            nullptr);
+    return s;
+}
+
+bool SameExe(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
 }  // namespace
 
 // ---- Window lifetime ----
@@ -282,6 +316,11 @@ void SettingsWindow::Open(HINSTANCE instance, Settings& settings, SettingsListen
 
 void SettingsWindow::Close() {
     if (!hwnd_) return;
+    if (picker_) {
+        TerminateProcess(picker_, 0);  // its dialog belongs to this window
+        CloseHandle(picker_);
+        picker_ = nullptr;
+    }
     if (capturing_ >= 0) EndCapture();
     if (imgui_) {
         ImGui::SetCurrentContext(imgui_);
@@ -549,8 +588,50 @@ LRESULT SettingsWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CLOSE:
             Close();
             return 0;
+
+        case kMsgLater:
+            RunLater(wp, lp);
+            return 0;
+
+        case WM_COPYDATA:  // the file picker's answer
+            if (const std::wstring exe = sys::pickexe::FromCopyData(reinterpret_cast<const COPYDATASTRUCT*>(lp));
+                !exe.empty()) {
+                AddExcluded(exe);
+                RequestFrames();
+                return TRUE;
+            }
+            return FALSE;
     }
     return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+void SettingsWindow::Later(WPARAM action, LPARAM arg) { PostMessageW(hwnd_, kMsgLater, action, arg); }
+
+void SettingsWindow::RunLater(WPARAM action, LPARAM) {
+    switch (action) {
+        case kLaterRestartAdmin:
+            if (listener_) listener_->OnRestartAsAdmin();
+            break;
+        case kLaterStartOn:
+        case kLaterStartOff:
+            if (listener_) listener_->OnStartWithWindows(action == kLaterStartOn);
+            break;
+        case kLaterBrowse:
+            // One picker at a time; it runs in its own process (see sys/PickExe.h).
+            if (picker_ && WaitForSingleObject(picker_, 0) == WAIT_TIMEOUT) break;
+            if (picker_) CloseHandle(picker_);
+            picker_ = sys::pickexe::StartPicker(hwnd_);
+            break;
+    }
+    RequestFrames();
+}
+
+void SettingsWindow::AddExcluded(const std::wstring& exe) {
+    if (!s_ || exe.empty()) return;
+    for (const ExcludedGame& g : s_->excluded)
+        if (SameExe(g.exe, exe)) return;
+    s_->excluded.push_back({exe, /*hide=*/true, /*noCpuTemp=*/false});
+    Edited();
 }
 
 // ---- Hotkey capture ----
@@ -627,14 +708,33 @@ void SettingsWindow::Build() {
 
     const float w = io.DisplaySize.x;
     const float half = std::floor(w / 2);
-    const float left = ShowColumn(0, 0, half);
-    const float right = LookColumn(half, 0, w - half);
+    const float y0 = AdminNotice(0, w);
+    const float left = ShowColumn(0, y0, half);
+    const float right = LookColumn(half, y0, w - half);
     const float top = std::max(left, right);
-    Draw()->AddLine({half, 0}, {half, top}, kBorder);
+    Draw()->AddLine({half, y0}, {half, top}, kBorder);
     const float bottom = General(top, w);
 
     ImGui::End();
     contentHeight_ = bottom;  // the window is refitted after this frame is shown
+}
+
+// Only while a frame stat is shown and can't be read: the app runs without admin rights.
+float SettingsWindow::AdminNotice(float y, float w) {
+    if (!info_.fpsNeedsAdmin) return y;
+    const float h = K(44), px = K(14);
+    Draw()->AddRectFilled({0, y}, {w, y + h}, kAmberBg);
+    Draw()->AddLine({0, y + h - 1}, {w, y + h - 1}, kBorder);
+    const char* lead = "FPS needs administrator rights.";
+    TextMid(px, y, h, lead, kAmber);
+    if (info_.autostart == Autostart::Off)
+        TextMid(px + TextW(lead) + K(10), y, h, "Start with Windows fixes this for good.", kText2);
+    ImGui::PushFont(regular_, kSmall);
+    const char* label = "Restart as admin";
+    const float bw = std::round(TextW(label) + K(20));
+    if (OutlineButton(label, w - px - bw, y + (h - K(26)) / 2)) Later(kLaterRestartAdmin);
+    ImGui::PopFont();
+    return y + h;
 }
 
 float SettingsWindow::ShowColumn(float x, float y, float w) {
@@ -856,15 +956,8 @@ float SettingsWindow::General(float y, float w) {
     const float colW = (w - K(32) - colGap) / 2;
     const float checkH = std::max(ImGui::GetFontSize(), K(14));
 
-    // Left: startup and excluded games. Their behaviour arrives in later milestones, so
-    // they are shown (the locked layout) but not yet clickable.
-    float ly = cy;
-    Check("Start with Windows", false, px, ly, false);
-    ly += checkH + K(4);
-    ImGui::PushFont(regular_, kSmall);
-    Text(px + K(20), ly, "Asks for admin once \xC2\xB7 arrives in M5", kMuted);
-    ly += SmallLine() + K(10);
-    ImGui::PopFont();
+    // Left: startup. The session summary arrives in M7, so it is shown but not clickable.
+    float ly = StartWithWindows(px, cy);
     if (Check("Show session summary after a game", s.sessionSummary, px, ly, false)) {
         s.sessionSummary = !s.sessionSummary;
         Edited();
@@ -872,12 +965,8 @@ float SettingsWindow::General(float y, float w) {
     ly += checkH + K(4);
     ImGui::PushFont(regular_, kSmall);
     Text(px + K(20), ly, "Arrives in M7", kMuted);
-    ly += SmallLine() + K(10);
+    ly += SmallLine();
     ImGui::PopFont();
-    TextMid(px, ly, K(kControlH), "Excluded games", Faded(kText2, false));
-    TextMid(px + TextW("Excluded games") + K(12), ly, K(kControlH), "None \xC2\xB7 arrives in M5",
-            kMuted);
-    ly += K(kControlH);
 
     // Right: hotkeys.
     const float hx = px + colW + colGap;
@@ -897,7 +986,148 @@ float SettingsWindow::General(float y, float w) {
     ry += SmallLine();
     ImGui::PopFont();
 
-    return std::max(ly, ry) + K(14);
+    return ExcludedGames(std::max(ly, ry) + K(16), w);
+}
+
+float SettingsWindow::StartWithWindows(float x, float y) {
+    const bool on = info_.autostart != Autostart::Off;
+    if (Check("Start with Windows", on, x, y)) Later(on ? kLaterStartOff : kLaterStartOn);
+    y += std::max(ImGui::GetFontSize(), K(14)) + K(4);
+
+    ImGui::PushFont(regular_, kSmall);
+    const float tx = x + K(20);
+    switch (info_.autostart) {
+        case Autostart::Off:
+            Text(tx, y, info_.elevated ? "Starts as admin when you log in, with no prompt"
+                                       : "Asks for admin once, then restarts with FPS on",
+                 kMuted);
+            break;
+        case Autostart::On:
+            Text(tx, y, "Starts as admin when you log in", kMuted);
+            break;
+        case Autostart::Unknown:
+            Text(tx, y, "Set up, but its details couldn't be read", kMuted);
+            break;
+        case Autostart::OtherPath: {
+            // The task starts a copy somewhere else (this one was moved or rebuilt elsewhere).
+            const std::string note = "Set up for a copy at " + Utf8(info_.autostartPath);
+            const float clipRight = x + K(320);
+            Draw()->PushClipRect({tx, y}, {clipRight, y + SmallLine()}, true);
+            Text(tx, y, note.c_str(), kAmber);
+            Draw()->PopClipRect();
+            if (ImGui::IsMouseHoveringRect({tx, y}, {clipRight, y + SmallLine()}))
+                ImGui::SetTooltip("%s", note.c_str());
+            y += SmallLine() + K(6);
+            if (OutlineButton("Fix", tx, y)) Later(kLaterStartOn);
+            y += K(26) - SmallLine();
+            break;
+        }
+    }
+    y += SmallLine() + K(10);
+    ImGui::PopFont();
+    return y;
+}
+
+// Games the overlay steps aside for (anti-cheat that objects): full width under the columns.
+float SettingsWindow::ExcludedGames(float y, float w) {
+    Settings& s = *s_;
+    const float px = K(16), right = w - K(16);
+    const float checkH = std::max(ImGui::GetFontSize(), K(14));
+
+    ImGui::PushFont(regular_, kSmall);
+    Text(px, y, "Excluded games", kMuted);
+    Text(px + TextW("Excluded games") + K(10), y,
+         "For anti-cheat that objects. Applies while the game runs.", kMuted);
+    y += SmallLine() + K(6);
+    ImGui::PopFont();
+
+    // Columns from the right: x, No CPU temp, Hide overlay; the name gets the rest.
+    const float box = K(14) + K(6);
+    const float xW = K(26);
+    const float tempX = right - xW - K(14) - (box + TextW("No CPU temp"));
+    const float hideX = tempX - K(18) - (box + TextW("Hide overlay"));
+    const float rowH = K(32);
+    int remove = -1;
+    for (size_t i = 0; i < s.excluded.size(); ++i) {
+        ExcludedGame& g = s.excluded[i];
+        Draw()->AddLine({px, y}, {right, y}, kBorder);
+        ImGui::PushID(static_cast<int>(i));
+        const std::string name = Utf8(g.exe);
+        Draw()->PushClipRect({px, y}, {hideX - K(12), y + rowH}, true);
+        TextMid(px, y, rowH, name.c_str(), kText);
+        Draw()->PopClipRect();
+        const float cy = y + (rowH - checkH) / 2;
+        if (Check("Hide overlay", g.hide, hideX, cy)) {
+            g.hide = !g.hide;
+            Edited();
+        }
+        // CPU temperature arrives in M6; until then this can't be changed.
+        Check("No CPU temp", g.noCpuTemp, tempX, cy, false);
+        if (IconButton("remove", "\xC3\x97", right - xW, y + (rowH - K(26)) / 2)) remove = static_cast<int>(i);
+        ImGui::PopID();
+        y += rowH;
+    }
+    if (remove >= 0) {
+        s.excluded.erase(s.excluded.begin() + remove);
+        Edited();
+    }
+    Draw()->AddLine({px, y}, {right, y}, kBorder);
+    y += K(8);
+
+    ImGui::PushFont(regular_, kSmall);
+    float addW = 0;
+    if (OutlineButton("+ Add game", px, y, &addW)) ImGui::OpenPopup("addgame");
+    if (s.excluded.empty())
+        TextMid(px + addW + K(12), y, K(26), "None yet", kMuted);
+    // The button is at the bottom of the window, so the menu opens upwards.
+    ImGui::SetNextWindowPos({px, y - K(4)}, ImGuiCond_Always, {0, 1});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, K(4)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, {0, 0.5f});
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(0x30, 0x30, 0x30, 255));
+    if (ImGui::BeginPopup("addgame")) {
+        const float itemW = K(280), itemH = K(26);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {K(12), 0});
+        auto item = [&](const char* label, const char* note) {
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::PushID(label);
+            const bool clicked = ImGui::Selectable("##item", false, 0, {itemW, itemH});
+            ImGui::PopID();
+            TextMid(at.x + K(12), at.y, itemH, label, kText);
+            if (note) TextMid(at.x + K(12) + TextW(label) + K(6), at.y, itemH, note, kMuted);
+            return clicked;
+        };
+        bool anyRecent = false;
+        int id = 0;
+        for (const RecentGame& r : info_.recentGames) {
+            ++id;
+            bool listed = false;
+            for (const ExcludedGame& g : s.excluded) listed |= SameExe(g.exe, r.exe);
+            if (listed) continue;
+            if (!anyRecent) {
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                ImGui::Dummy({itemW, itemH});
+                TextMid(at.x + K(12), at.y, itemH, "Recent games", kMuted);
+                anyRecent = true;
+            }
+            ImGui::PushID(id);
+            if (item(Utf8(r.exe).c_str(), r.running ? "\xC2\xB7 running" : nullptr)) AddExcluded(r.exe);
+            ImGui::PopID();
+        }
+        if (anyRecent) {
+            ImGui::Dummy({itemW, K(4)});
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            Draw()->AddLine({at.x, at.y}, {at.x + itemW, at.y}, kBorder);
+            ImGui::Dummy({itemW, K(4)});
+        }
+        if (item("Browse for an .exe\xE2\x80\xA6", nullptr)) Later(kLaterBrowse);
+        ImGui::PopStyleVar();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+    ImGui::PopFont();
+    return y + K(26) + K(14);
 }
 
 void SettingsWindow::HotkeyRow(int action, float x, float y, float labelW) {

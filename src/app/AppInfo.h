@@ -11,7 +11,14 @@ inline constexpr wchar_t kOverlayClass[] = L"ideOverlay.Overlay";
 inline constexpr wchar_t kSettingsClass[] = L"ideOverlay.Settings";
 inline constexpr wchar_t kEtwSessionName[] = L"ideOverlay";  // our ETW session for frame data
 
-inline constexpr UINT WM_APP_TRAY = WM_APP + 1;             // tray icon callback
+// Command-line arguments for an elevated restart (see main.cpp). The task's own argument
+// is sys::autostart::kArg.
+inline constexpr wchar_t kArgInstallTask[] = L"--install-task";  // set up Start with Windows, then run
+inline constexpr wchar_t kArgRemoveTask[] = L"--remove-task";    // remove it, then exit
+inline constexpr wchar_t kArgAfter[] = L"--after";               // <pid>: wait for that copy to exit
+inline constexpr wchar_t kArgOpenSettings[] = L"--open-settings"; // open the settings window
+
+inline constexpr UINT WM_APP_TRAY = WM_APP + 1;            // tray icon callback
 inline constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 2;  // another launch was attempted: open settings
 inline constexpr UINT WM_APP_REDRAW = WM_APP + 3;           // force a redraw (DPI / display change)
 inline constexpr UINT WM_APP_COMMAND = WM_APP + 4;          // run a tray-menu command (wParam = id); used by test scripts

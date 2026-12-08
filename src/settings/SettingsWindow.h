@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <string>
+#include <vector>
 
 #include "settings/Settings.h"
 
@@ -19,15 +20,32 @@ public:
     virtual void OnSettingsEdited(bool hotkeysChanged) = 0;  // apply now, save soon
     virtual void OnHotkeyCapture(bool capturing) = 0;         // pause global hotkeys while typing a new one
     virtual void OnSettingsClosed() = 0;
+    // Each of these may restart the app elevated (one UAC prompt), so the window calls
+    // them after a frame, never while drawing.
+    virtual void OnRestartAsAdmin() = 0;
+    virtual void OnStartWithWindows(bool on) = 0;  // on also fixes a task for an old copy
 
 protected:
     ~SettingsListener() = default;
+};
+
+// Start with Windows as the window shows it (mirrors sys::autostart::State).
+enum class Autostart { Off, On, OtherPath, Unknown };
+
+struct RecentGame {
+    std::wstring exe;
+    bool running = false;
 };
 
 // Facts the window shows but doesn't own.
 struct SettingsInfo {
     int monitorCount = 1;
     bool hotkeyOk[kActionCount] = {true, true, true, true};  // false: another app has it
+    bool elevated = false;
+    bool fpsNeedsAdmin = false;  // a frame stat is shown and can't be read without admin
+    Autostart autostart = Autostart::Off;
+    std::wstring autostartPath;  // what the task starts, for OtherPath
+    std::vector<RecentGame> recentGames;  // games measured this session, newest first
 };
 
 // The settings window (PLAN.md, "Settings window (locked layout)"): Dear ImGui on a
@@ -64,13 +82,19 @@ private:
     void FitHeight(float contentHeight);
 
     void Build();
+    float AdminNotice(float y, float w);
     float ShowColumn(float x, float y, float w);
     float LookColumn(float x, float y, float w);
     float General(float y, float w);
+    float StartWithWindows(float x, float y);
+    float ExcludedGames(float y, float w);
     void HotkeyRow(int action, float x, float y, float labelW);
     bool CaptureKey(UINT vk);
     void EndCapture();
     void Edited(bool hotkeys = false);
+    void Later(WPARAM action, LPARAM arg = 0);  // run after this frame (see Handle)
+    void RunLater(WPARAM action, LPARAM arg);
+    void AddExcluded(const std::wstring& exe);
 
     float S(float px) const { return px * scale_; }
 
@@ -93,6 +117,7 @@ private:
     bool generalOpen_ = false;  // collapsed each time it opens (PLAN.md)
     int capturing_ = -1;        // the action waiting for new keys
     std::string captureNote_;   // why the last keys weren't taken
+    HANDLE picker_ = nullptr;   // the Browse for an .exe helper, while it runs
 };
 
 }  // namespace settings

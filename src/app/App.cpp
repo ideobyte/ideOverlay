@@ -1,6 +1,8 @@
 #include "app/App.h"
 
 #include <objbase.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -12,6 +14,8 @@
 #include "overlay/Layout.h"
 #include "settings/Hotkey.h"
 #include "settings/SettingsFile.h"
+#include "sys/Autostart.h"
+#include "sys/Elevation.h"
 #include "sys/Monitors.h"
 
 namespace app {
@@ -26,6 +30,8 @@ constexpr UINT kFrameMs = 33;
 constexpr UINT_PTR kSaveTimer = 3;   // writes settings.ini a moment after the last change
 constexpr UINT kSaveMs = 1000;
 constexpr ULONGLONG kGameMonitorMs = 2000;
+constexpr ULONGLONG kExclusiveMs = 1000;  // exclusive-fullscreen check
+constexpr ULONGLONG kExcludedMs = 2000;   // excluded-games check, only while the list has games
 
 constexpr int kHotkeyBase = 1;  // hotkey id = kHotkeyBase + settings::Action
 
@@ -110,7 +116,7 @@ App::~App() {
     g_app = nullptr;
 }
 
-bool App::Init(HINSTANCE instance) {
+bool App::Init(HINSTANCE instance, const StartOptions& options) {
     instance_ = instance;
     g_app = this;
     profile_.enabled = GetEnvironmentVariableW(L"IDEOVERLAY_PROFILE", nullptr, 0) > 0;
@@ -119,6 +125,9 @@ bool App::Init(HINSTANCE instance) {
         _wfopen_s(&frameLog_, logPath, L"w");
 
     comInitialized_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    elevated_ = sys::IsElevated();
+    // Restarted elevated to set up Start with Windows (see RestartElevated).
+    if (options.installTask && elevated_) sys::autostart::Create(sys::ExePath());
     settings::Load(settings_);
 
     WNDCLASSEXW wc{sizeof(wc)};
@@ -138,6 +147,12 @@ bool App::Init(HINSTANCE instance) {
     monitors_ = sys::EnumerateMonitors();
 
     taskbarCreatedMsg_ = RegisterWindowMessageW(L"TaskbarCreated");
+    // Running elevated, Windows drops messages from unelevated processes unless allowed:
+    // Explorer's TaskbarCreated (to re-add the tray icon) and a second launch's poke.
+    if (elevated_) {
+        ChangeWindowMessageFilterEx(controller_, taskbarCreatedMsg_, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(controller_, WM_APP_SECOND_INSTANCE, MSGFLT_ALLOW, nullptr);
+    }
     tray_.Add(controller_, WM_APP_TRAY, LoadIconW(nullptr, IDI_APPLICATION), kAppName);
 
     // If another app already owns one, it won't fire; the settings window says so.
@@ -156,6 +171,7 @@ bool App::Init(HINSTANCE instance) {
     Redraw(true);
     SetTimer(controller_, kTickTimer, kTickMs, nullptr);
     UpdateTimers();
+    if (options.openSettings) OpenSettings();
     return true;
 }
 
@@ -268,6 +284,8 @@ void App::ShowTrayMenu(POINT pt) {
     Item(menu, kMenuShowHide, L"Show overlay" + keys(settings::Action::ShowHide), s.visible);
     Separator(menu);
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, FrameStatusText().c_str());
+    if (!excludedHide_.empty())
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, (L"Hidden: " + excludedHide_ + L" is excluded").c_str());
     Item(menu, kMenuLock, L"Lock to this game" + keys(settings::Action::Lock), frameInfo_.locked);
     Separator(menu);
     Item(menu, kMenuExit, L"Exit", false);
@@ -335,6 +353,7 @@ void App::OnHotkey(int id) {
 }
 
 void App::SettingsChanged() {
+    excludedAt_ = 0;  // the excluded list may have changed: check on the next tick
     ++settingsRev_;
     sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
     frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
@@ -368,11 +387,27 @@ settings::SettingsInfo App::Info() const {
     settings::SettingsInfo info;
     info.monitorCount = static_cast<int>(std::max<size_t>(1, monitors_.size()));
     for (int i = 0; i < settings::kActionCount; ++i) info.hotkeyOk[i] = hotkeyOk_[i];
+    info.elevated = elevated_;
+    info.fpsNeedsAdmin = frameInfo_.status == frames::Status::NoAccess;
+    switch (autostart_.state) {
+        case sys::autostart::State::None: info.autostart = settings::Autostart::Off; break;
+        case sys::autostart::State::Ok: info.autostart = settings::Autostart::On; break;
+        case sys::autostart::State::OtherPath: info.autostart = settings::Autostart::OtherPath; break;
+        case sys::autostart::State::Unknown: info.autostart = settings::Autostart::Unknown; break;
+    }
+    info.autostartPath = autostart_.path;
+    for (const std::wstring& exe : recentGames_)
+        info.recentGames.push_back({exe, frameInfo_.pid != 0 && exe == frameInfo_.process});
     return info;
 }
 
 void App::OpenSettings() {
     const bool wasOpen = settingsWindow_.IsOpen();
+    if (!wasOpen) {
+        // The task can change outside the app (Task Scheduler, another copy).
+        autostart_ = sys::autostart::Query();
+        CoFreeUnusedLibrariesEx(0, 0);
+    }
     settingsWindow_.Open(instance_, settings_, *this, Info());
     if (!wasOpen && settingsWindow_.IsOpen()) {
         PullFrames();  // the sample frame stats, if no game runs
@@ -398,6 +433,10 @@ void App::OnSettingsClosed() {
     Redraw(false);
 }
 
+void App::OnRestartAsAdmin() { RestartElevated(/*installTask=*/false); }
+
+void App::OnStartWithWindows(bool on) { SetStartWithWindows(on); }
+
 void App::UpdateTimers() {
     // The graph needs ~30 redraws a second; everything else updates 4 times a second.
     const bool want = settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps;
@@ -408,9 +447,84 @@ void App::UpdateTimers() {
 
 void App::Tick() {
     overlay_.ReassertTopmost(/*force=*/false);
+    const ULONGLONG now = GetTickCount64();
+    CheckExclusive(now);
+    CheckExcluded(now);
     PullFrames();
     if (settings_.monitor == settings::kMonitorGame) UpdateGameMonitor();
-    Redraw(false);
+    Redraw(false);  // also moves or hides the overlay if one of the checks changed
+}
+
+void App::CheckExclusive(ULONGLONG now) {
+    // Only matters when there is another monitor to move to.
+    if (!settings_.otherMonitorIfExclusive || monitors_.size() < 2) {
+        exclusive_ = false;
+        return;
+    }
+    if (now - exclusiveAt_ < kExclusiveMs) return;
+    exclusiveAt_ = now;
+    QUERY_USER_NOTIFICATION_STATE state{};
+    exclusive_ = SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+    // The game in exclusive fullscreen is the foreground window.
+    exclusiveMonitor_ = exclusive_ ? MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)
+                                   : nullptr;
+}
+
+void App::CheckExcluded(ULONGLONG now) {
+    if (settings_.excluded.empty()) {
+        excludedHide_.clear();
+        return;
+    }
+    if (now - excludedAt_ < kExcludedMs) return;
+    excludedAt_ = now;
+    std::wstring found;
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        for (BOOL ok = Process32FirstW(snap, &pe); ok && found.empty(); ok = Process32NextW(snap, &pe)) {
+            for (const settings::ExcludedGame& g : settings_.excluded) {
+                if (g.hide && CompareStringOrdinal(pe.szExeFile, -1, g.exe.c_str(), -1, TRUE) == CSTR_EQUAL) {
+                    found = g.exe;
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    excludedHide_ = found;
+}
+
+void App::RestartElevated(bool installTask) {
+    std::wstring args = std::wstring(kArgAfter) + L" " + std::to_wstring(GetCurrentProcessId());
+    if (installTask) args += std::wstring(L" ") + kArgInstallTask;
+    if (settingsWindow_.IsOpen()) args += std::wstring(L" ") + kArgOpenSettings;
+    if (saveDue_) SaveNow();
+    const HANDLE child = sys::StartElevated(args);
+    if (!child) return;  // the prompt was refused: carry on as we are
+    CloseHandle(child);
+    PostMessageW(controller_, WM_CLOSE, 0, 0);  // the new copy waits for us to exit
+}
+
+void App::SetStartWithWindows(bool on) {
+    if (on) {
+        if (!elevated_) {
+            RestartElevated(/*installTask=*/true);  // sets it up, then runs elevated
+            return;
+        }
+        sys::autostart::Create(sys::ExePath());
+    } else if (!sys::autostart::Remove() && !elevated_) {
+        if (const HANDLE helper = sys::StartElevated(kArgRemoveTask)) {
+            WaitForSingleObject(helper, 5000);
+            CloseHandle(helper);
+        }
+    }
+    RefreshAutostart();
+}
+
+void App::RefreshAutostart() {
+    autostart_ = sys::autostart::Query();
+    CoFreeUnusedLibrariesEx(0, 0);  // Task Scheduler's DLLs aren't needed until next time
+    settingsWindow_.Refresh(Info());
 }
 
 namespace {
@@ -481,8 +595,15 @@ std::wstring App::FrameStatusText() const {
 void App::PullFrames() {
     frameInfo_ = frames_.Latest();
     const frames::FrameValues& f = frameInfo_;
-    // With settings open and no game, sample values stand in so the look can be judged.
-    const bool placeholder = settingsWindow_.IsOpen() && f.pid == 0;
+    if (f.status != lastStatus_ || f.pid != lastPid_) {
+        lastStatus_ = f.status;
+        lastPid_ = f.pid;
+        NoteRecentGame();
+        settingsWindow_.Refresh(Info());  // the admin notice, the Add game menu
+    }
+    // With settings open and no game, sample values stand in so the look can be judged;
+    // never when frames can't be read, so a sample can't pass for a reading.
+    const bool placeholder = settingsWindow_.IsOpen() && f.pid == 0 && f.status == frames::Status::Running;
     const bool switched = placeholder != placeholder_;
     placeholder_ = placeholder;
 
@@ -520,6 +641,13 @@ void App::PullFrames() {
         ++snapshot_.frameTimesRev;
     }
 }
+void App::NoteRecentGame() {
+    if (!frameInfo_.pid || frameInfo_.process.empty()) return;
+    std::erase(recentGames_, frameInfo_.process);
+    recentGames_.insert(recentGames_.begin(), frameInfo_.process);
+    if (recentGames_.size() > 6) recentGames_.resize(6);
+}
+
 void App::OnSensors() {
     const sensors::SensorValues v = sensors_.Latest();
     Snapshot& s = snapshot_;
@@ -551,11 +679,18 @@ void App::OnSensors() {
 
 HMONITOR App::CurrentMonitor() const {
     const HMONITOR primary = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    if (settings_.monitor == settings::kMonitorGame) return gameMonitor_ ? gameMonitor_ : primary;
-    if (monitors_.empty()) return primary;
-    const size_t i = std::min(static_cast<size_t>(std::max(settings_.monitor, 0)),
-                              monitors_.size() - 1);
-    return monitors_[i];
+    HMONITOR m = primary;
+    if (settings_.monitor == settings::kMonitorGame) {
+        if (gameMonitor_) m = gameMonitor_;
+    } else if (!monitors_.empty()) {
+        m = monitors_[std::min(static_cast<size_t>(std::max(settings_.monitor, 0)), monitors_.size() - 1)];
+    }
+    // A game in exclusive fullscreen owns its monitor: show on another one (primary first).
+    if (exclusive_ && m == exclusiveMonitor_) {
+        for (HMONITOR other : monitors_)
+            if (other != exclusiveMonitor_) return other;
+    }
+    return m;
 }
 
 POINT App::PlatePosition(HMONITOR monitor, SIZE plate, float scale) const {
@@ -571,7 +706,7 @@ POINT App::PlatePosition(HMONITOR monitor, SIZE plate, float scale) const {
 }
 
 void App::Redraw(bool force) {
-    if (!settings_.visible || settings_.stats == 0) {
+    if (Hidden()) {
         overlay_.Hide();
         lastBase_ = {};
         return;
