@@ -11,8 +11,12 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_executable(ideOverlay WIN32
     src/main.cpp
     src/app/App.cpp
+    src/app/FakeSource.cpp
+    src/overlay/Effects.cpp
+    src/overlay/Layout.cpp
     src/overlay/OverlayWindow.cpp
     src/overlay/Renderer.cpp
+    src/sys/Monitors.cpp
     src/sys/Tray.cpp
     res/app.manifest
 )
@@ -25,7 +29,8 @@ target_compile_definitions(ideOverlay PRIVATE
     _WIN32_WINNT=0x0A00 WINVER=0x0A00
 )
 
-target_compile_options(ideOverlay PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+# AVX2 lets the per-pixel effect loops vectorize (any CPU from the last decade has it).
+target_compile_options(ideOverlay PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /arch:AVX2)
 
 target_link_libraries(ideOverlay PRIVATE
     d2d1 dwrite user32 gdi32 shell32 shcore ole32

@@ -1,15 +1,9 @@
 #include "overlay/OverlayWindow.h"
 
-#include <shellscalingapi.h>
-
-#include <cmath>
-
 #include "app/AppInfo.h"
 
 namespace overlay {
 namespace {
-
-constexpr int kEdgeDistancePx = 8;  // at 100% scaling (PLAN.md: edge distance default)
 
 constexpr DWORD kExStyle = WS_EX_TOPMOST      // above normal windows
                            | WS_EX_LAYERED      // per-pixel alpha via UpdateLayeredWindow
@@ -26,7 +20,6 @@ bool OverlayWindow::Create(HINSTANCE instance, HWND notifyWindow) {
     wc.lpfnWndProc = &OverlayWindow::WndProc;
     wc.hInstance = instance;
     wc.lpszClassName = app::kOverlayClass;
-    wc.hCursor = nullptr;
     if (!RegisterClassExW(&wc)) return false;
 
     hwnd_ = CreateWindowExW(kExStyle, app::kOverlayClass, L"", WS_POPUP, 0, 0, 1, 1,
@@ -42,19 +35,34 @@ void OverlayWindow::Destroy() {
 }
 
 void OverlayWindow::Show() {
+    if (!hwnd_ || IsWindowVisible(hwnd_)) return;
     ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
     ReassertTopmost(true);
 }
 
-void OverlayWindow::Present(HDC srcDc, SIZE size) {
-    POINT dst = CornerPosition(size);
+void OverlayWindow::Hide() {
+    if (hwnd_ && IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_HIDE);
+}
+
+void OverlayWindow::Present(HDC srcDc, SIZE size, POINT dst, const RECT* dirty) {
     POINT src{0, 0};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(hwnd_, nullptr, &dst, &size, srcDc, &src, 0, &blend, ULW_ALPHA);
+    UPDATELAYEREDWINDOWINFO info{sizeof(info)};
+    info.pptDst = &dst;
+    info.psize = &size;
+    info.hdcSrc = srcDc;
+    info.pptSrc = &src;
+    info.pblend = &blend;
+    info.dwFlags = ULW_ALPHA;
+    info.prcDirty = dirty;
+    if (!UpdateLayeredWindowIndirect(hwnd_, &info) && dirty) {
+        info.prcDirty = nullptr;  // fall back to a full update
+        UpdateLayeredWindowIndirect(hwnd_, &info);
+    }
 }
 
 void OverlayWindow::ReassertTopmost(bool force) {
-    if (!hwnd_) return;
+    if (!hwnd_ || !IsWindowVisible(hwnd_)) return;
     if (!force) {
         // Is any visible window above us in z-order? If not, there's nothing to do.
         bool covered = false;
@@ -70,26 +78,6 @@ void OverlayWindow::ReassertTopmost(bool force) {
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
-HMONITOR OverlayWindow::TargetMonitor() const {
-    // M5 adds "same as the game" and explicit monitor choice; M0 uses the primary monitor.
-    return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-}
-
-float OverlayWindow::Scale() const {
-    UINT dpiX = 96, dpiY = 96;
-    if (FAILED(GetDpiForMonitor(TargetMonitor(), MDT_EFFECTIVE_DPI, &dpiX, &dpiY))) dpiX = 96;
-    return static_cast<float>(dpiX) / 96.0f;
-}
-
-POINT OverlayWindow::CornerPosition(SIZE size) const {
-    MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(TargetMonitor(), &mi);
-    // Full monitor rect, not the work area: games cover the taskbar.
-    const RECT& r = mi.rcMonitor;
-    const int edge = static_cast<int>(std::lround(kEdgeDistancePx * Scale()));
-    return POINT{r.right - edge - size.cx, r.top + edge};  // top-right (PLAN.md default)
-}
-
 LRESULT CALLBACK OverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
@@ -103,6 +91,7 @@ LRESULT CALLBACK OverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_DPICHANGED:
+            // We size and place ourselves; just ask for a redraw at the new scale.
             if (self && self->notify_) PostMessageW(self->notify_, app::WM_APP_REDRAW, 0, 0);
             return 0;
     }

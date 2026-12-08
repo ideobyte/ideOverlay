@@ -1,15 +1,20 @@
 #pragma once
 #include <windows.h>
 
-#include <string>
+#include <cstdint>
+#include <vector>
 
+#include "app/FakeSource.h"
+#include "app/Snapshot.h"
 #include "overlay/OverlayWindow.h"
 #include "overlay/Renderer.h"
+#include "settings/Settings.h"
 #include "sys/Tray.h"
 
 namespace app {
 
-// Owns the hidden controller window (tray, timers, broadcasts) and wires the pieces together.
+// Owns the hidden controller window (tray, timers, hotkeys, broadcasts) and wires the
+// pieces together.
 class App {
 public:
     App() = default;
@@ -26,21 +31,54 @@ private:
 
     LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     void OnTrayEvent(WPARAM wp, LPARAM lp);
+    void ShowTrayMenu(POINT pt);
+    void OnMenuCommand(UINT id);
+    void OnHotkey(int id);
+    void SettingsChanged();
+    void UpdateTimers();
     void Tick();
     void Redraw(bool force);
+
+    HMONITOR CurrentMonitor() const;
+    POINT PlatePosition(HMONITOR monitor, SIZE plate, float scale) const;
 
     HINSTANCE instance_ = nullptr;
     HWND controller_ = nullptr;
     HWINEVENTHOOK foregroundHook_ = nullptr;
     UINT taskbarCreatedMsg_ = 0;
     bool comInitialized_ = false;
+    bool frameTimerOn_ = false;
 
     overlay::OverlayWindow overlay_;
     overlay::Renderer renderer_;
     sys::Tray tray_;
+    std::vector<HMONITOR> monitors_;
 
-    std::wstring lastText_;
-    float lastPx_ = 0.0f;
+    settings::Settings settings_;
+    uint64_t settingsRev_ = 1;
+    Snapshot snapshot_;
+    FakeSource fake_;
+
+    // What the base layer was last drawn from. Graph-only updates don't change it.
+    struct BaseKey {
+        uint64_t settingsRev = 0, valuesRev = 0;
+        float scale = 0;
+        HMONITOR monitor = nullptr;
+        bool operator==(const BaseKey&) const = default;
+    };
+    BaseKey lastBase_;
+    uint64_t lastFramesRev_ = 0;
+    overlay::Scene scene_;
+    std::vector<overlay::LineItem> lines_;
+    POINT windowPos_{};
+
+    // Optional timing log (set IDEOVERLAY_PROFILE=1): %TEMP%\ideOverlay-profile.log
+    struct Profile {
+        bool enabled = false;
+        double windowStart = 0, baseMs = 0, graphMs = 0, sceneMs = 0, presentMs = 0;
+        int baseCount = 0, graphCount = 0;
+    } profile_;
+    void ProfileRecord(bool base, double ms, double sceneMs, double presentMs);
 };
 
 }  // namespace app
