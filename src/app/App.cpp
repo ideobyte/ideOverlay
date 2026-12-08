@@ -22,12 +22,13 @@ constexpr UINT kTickMs = 250;
 constexpr UINT_PTR kFrameTimer = 2;  // frame-time graph, only while it's shown
 constexpr UINT kFrameMs = 33;
 
-enum HotkeyId : int { kHotkeyShowHide = 1, kHotkeySwitchLayout = 2 };
+enum HotkeyId : int { kHotkeyShowHide = 1, kHotkeySwitchLayout = 2, kHotkeyLock = 3 };
 
 // Tray menu command ranges. The tray menu is a stand-in until the settings window (M4).
 enum MenuId : UINT {
     kMenuExit = 1001,
     kMenuShowHide = 1002,
+    kMenuLock = 1003,
     kMenuLayout = 1100,     // + Layout
     kMenuPreset = 1200,     // + 0..2
     kMenuStat = 1220,       // + bit index
@@ -81,16 +82,19 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 }  // namespace
 
 App::~App() {
+    frames_.Stop();  // stops our ETW session so none is left behind
     sensors_.Stop();
     if (foregroundHook_) UnhookWinEvent(foregroundHook_);
     if (controller_) {
         UnregisterHotKey(controller_, kHotkeyShowHide);
         UnregisterHotKey(controller_, kHotkeySwitchLayout);
+        UnregisterHotKey(controller_, kHotkeyLock);
     }
     tray_.Remove();
     overlay_.Destroy();
     if (controller_) DestroyWindow(controller_);
     if (comInitialized_) CoUninitialize();
+    if (frameLog_) fclose(frameLog_);
     g_app = nullptr;
 }
 
@@ -98,6 +102,9 @@ bool App::Init(HINSTANCE instance) {
     instance_ = instance;
     g_app = this;
     profile_.enabled = GetEnvironmentVariableW(L"IDEOVERLAY_PROFILE", nullptr, 0) > 0;
+    wchar_t logPath[MAX_PATH];
+    if (GetEnvironmentVariableW(L"IDEOVERLAY_FRAMELOG", logPath, MAX_PATH) > 0)
+        _wfopen_s(&frameLog_, logPath, L"w");
 
     comInitialized_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
 
@@ -123,6 +130,7 @@ bool App::Init(HINSTANCE instance) {
     // PLAN.md default hotkeys. If another app already owns one, it simply won't fire.
     RegisterHotKey(controller_, kHotkeyShowHide, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O');
     RegisterHotKey(controller_, kHotkeySwitchLayout, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'L');
+    RegisterHotKey(controller_, kHotkeyLock, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'P');
 
     // Re-assert topmost as soon as any window takes the foreground.
     foregroundHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
@@ -131,8 +139,9 @@ bool App::Init(HINSTANCE instance) {
 
     sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
     sensors_.Start(controller_, WM_APP_SENSORS);
+    frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
+    frames_.Start(kEtwSessionName);
 
-    fake_.Update(snapshot_, NowMs());
     Redraw(true);
     SetTimer(controller_, kTickTimer, kTickMs, nullptr);
     UpdateTimers();
@@ -176,7 +185,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == kTickTimer) Tick();
             else if (wp == kFrameTimer) {
-                fake_.Update(snapshot_, NowMs());
+                PullFrames();
                 Redraw(false);
             }
             return 0;
@@ -235,6 +244,8 @@ void App::ShowTrayMenu(POINT pt) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"ideOverlay (test menu)");
     Separator(menu);
     Item(menu, kMenuShowHide, L"Show overlay\tCtrl+Shift+O", s.visible);
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, FrameStatusText().c_str());
+    Item(menu, kMenuLock, L"Lock to this game\tCtrl+Shift+P", frameInfo_.locked);
 
     HMENU layout = Submenu(menu, L"Layout");
     Item(layout, kMenuLayout + static_cast<UINT>(settings::Layout::Block), L"Block",
@@ -311,6 +322,10 @@ void App::OnMenuCommand(UINT id) {
         DestroyWindow(controller_);
         return;
     }
+    if (id == kMenuLock) {
+        frames_.ToggleLock();
+        return;
+    }
     if (id == kMenuShowHide) s.visible = !s.visible;
     else if (in(kMenuLayout, 2)) s.layout = static_cast<settings::Layout>(id - kMenuLayout);
     else if (in(kMenuPreset, 3)) s.stats = kPresets[id - kMenuPreset];
@@ -328,6 +343,10 @@ void App::OnMenuCommand(UINT id) {
 }
 
 void App::OnHotkey(int id) {
+    if (id == kHotkeyLock) {
+        frames_.ToggleLock();
+        return;
+    }
     if (id == kHotkeyShowHide) settings_.visible = !settings_.visible;
     else if (id == kHotkeySwitchLayout)
         settings_.layout = settings_.layout == settings::Layout::Block ? settings::Layout::Bar
@@ -339,6 +358,7 @@ void App::OnHotkey(int id) {
 void App::SettingsChanged() {
     ++settingsRev_;
     sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
+    frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
     UpdateTimers();
     Redraw(true);
 }
@@ -353,8 +373,61 @@ void App::UpdateTimers() {
 
 void App::Tick() {
     overlay_.ReassertTopmost(/*force=*/false);
-    fake_.Update(snapshot_, NowMs());
+    PullFrames();
     Redraw(false);
+}
+
+bool App::WantFrames() const {
+    return settings_.visible &&
+           (settings_.stats & (st::Fps | st::FrameTime | st::Lows | st::Graph)) != 0;
+}
+
+std::wstring App::FrameStatusText() const {
+    switch (frameInfo_.status) {
+        case frames::Status::Off: return L"FPS: off (no frame stat shown)";
+        case frames::Status::Starting: return L"FPS: starting";
+        case frames::Status::NoAccess: return L"FPS: needs administrator";
+        case frames::Status::Failed: return L"FPS: ETW session failed, retrying";
+        case frames::Status::Running: break;
+    }
+    if (!frameInfo_.pid) return L"FPS: waiting for a game";
+    return L"FPS: " + frameInfo_.process + L" (" + std::to_wstring(frameInfo_.pid) + L")";
+}
+
+void App::PullFrames() {
+    frameInfo_ = frames_.Latest();
+    const frames::FrameValues& f = frameInfo_;
+    if (f.summaryRev != lastSummaryRev_) {
+        lastSummaryRev_ = f.summaryRev;
+        // Kept at the precision shown (whole FPS, 0.1 ms), so the overlay redraws only
+        // when what it shows changes: a steady game costs almost nothing to display.
+        bool changed = false;
+        auto set = [&changed](float& dst, float src, float step) {
+            if (!std::isnan(src)) src = std::round(src / step) * step;
+            if (dst == src || (std::isnan(dst) && std::isnan(src))) return;
+            dst = src;
+            changed = true;
+        };
+        set(snapshot_.fps, f.summary.fps, 1.0f);
+        set(snapshot_.frameMs, f.summary.frameMs, 0.1f);
+        set(snapshot_.low1, f.summary.low1, 1.0f);
+        set(snapshot_.low01, f.summary.low01, 1.0f);
+        if (changed) ++snapshot_.valuesRev;
+        if (frameLog_) {
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            fwprintf(frameLog_, L"%02d:%02d:%02d.%03d status=%d pid=%u name=%s locked=%d fps=%.1f ms=%.2f low1=%.1f low01=%.1f lag=%.0f\n",
+                     t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, static_cast<int>(f.status), f.pid,
+                     f.process.c_str(), f.locked ? 1 : 0, f.summary.fps, f.summary.frameMs,
+                     f.summary.low1, f.summary.low01, f.lagMs);
+            fflush(frameLog_);
+        }
+    }
+    if (f.framesRev != lastFrameTimesRev_) {
+        lastFrameTimesRev_ = f.framesRev;
+        snapshot_.frameTimes = f.frameTimes;
+        ++snapshot_.frameTimesRev;
+    }
 }
 
 void App::OnSensors() {

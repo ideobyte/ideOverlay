@@ -2,9 +2,11 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <vector>
 
-#include "app/FakeSource.h"
+#include "frames/FrameTracker.h"
 #include "app/Snapshot.h"
 #include "overlay/OverlayWindow.h"
 #include "overlay/Renderer.h"
@@ -39,6 +41,9 @@ private:
     void UpdateTimers();
     void Tick();
     void OnSensors();
+    void PullFrames();
+    bool WantFrames() const;
+    std::wstring FrameStatusText() const;
     void Redraw(bool force);
 
     HMONITOR CurrentMonitor() const;
@@ -59,7 +64,9 @@ private:
     settings::Settings settings_;
     uint64_t settingsRev_ = 1;
     Snapshot snapshot_;
-    FakeSource fake_;  // frame data until M3
+    frames::FrameTracker frames_;
+    frames::FrameValues frameInfo_;  // latest, for the tray menu
+    uint64_t lastSummaryRev_ = 0, lastFrameTimesRev_ = 0;
     sensors::SensorThread sensors_;
 
     // What the base layer was last drawn from. Graph-only updates don't change it.
@@ -82,6 +89,9 @@ private:
         int baseCount = 0, graphCount = 0;
     } profile_;
     void ProfileRecord(bool base, double ms, double sceneMs, double presentMs);
+
+    // Optional frame log for testing (set IDEOVERLAY_FRAMELOG to a file path).
+    FILE* frameLog_ = nullptr;
 };
 
 }  // namespace app
