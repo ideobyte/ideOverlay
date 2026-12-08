@@ -7,6 +7,8 @@
 #include <thread>
 #include <vector>
 
+#include "sensors/CpuTemp.h"
+
 namespace sensors {
 
 // One sample of everything the sensor thread reads. NaN means not available.
@@ -15,6 +17,8 @@ struct SensorValues {
     float cpuUsage;
     std::vector<float> coreUsage;  // per physical core
     float ramUsedGB, ramTotalGB;
+    float cpuTemp;  // Tctl, whole °C
+    TempStatus cpuTempStatus;  // Off while CPU temp isn't asked for
 };
 
 // Samples CPU, RAM and GPU once a second on its own thread, then posts `message` to
@@ -35,6 +39,9 @@ public:
 
     SensorValues Latest();
 
+    // Try sources that failed again now instead of within 10 s (PawnIO was just installed).
+    void RetryNow();
+
 private:
     void Run();
 
@@ -43,6 +50,7 @@ private:
     HANDLE wake_ = nullptr;  // stop, or wanted stats changed
     std::atomic<bool> stop_{false};
     std::atomic<uint32_t> wanted_{0};
+    std::atomic<bool> retry_{false};
     std::thread thread_;
 
     std::mutex mutex_;

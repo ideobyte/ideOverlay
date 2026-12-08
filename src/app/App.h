@@ -63,6 +63,7 @@ private:
     void CheckExclusive(ULONGLONG now);
     void CheckExcluded(ULONGLONG now);
     bool Hidden() const { return !settings_.visible || settings_.stats == 0 || !excludedHide_.empty(); }
+    settings::CpuTemp CpuTempState() const;
 
     // settings::SettingsListener
     void OnSettingsEdited(bool hotkeysChanged) override;
@@ -70,6 +71,9 @@ private:
     void OnSettingsClosed() override;
     void OnRestartAsAdmin() override;
     void OnStartWithWindows(bool on) override;
+    void OnGetPawnIo() override;
+    void OnPawnIoProgress(WPARAM stage, LPARAM value);
+    uint32_t SensorStats() const;  // the stats the sensor thread should read
     void UpdateTimers();
     void Tick();
     void OnSensors();
@@ -121,7 +125,14 @@ private:
     // An excluded game that hides the overlay is running (its exe name), checked every 2 s
     // while the list isn't empty.
     std::wstring excludedHide_;
+    std::wstring excludedNoTemp_;  // the same for one that turns CPU temp off
     ULONGLONG excludedAt_ = 0;
+
+    // CPU temperature through PawnIO (M6), and the Install PawnIO helper while it runs.
+    sensors::TempStatus tempStatus_ = sensors::TempStatus::Off;
+    HANDLE pawnIoHelper_ = nullptr;
+    settings::PawnIoGet pawnIo_ = settings::PawnIoGet::Idle;
+    int pawnIoPercent_ = 0;
     Snapshot snapshot_;
     frames::FrameTracker frames_;
     frames::FrameValues frameInfo_;  // latest, for the tray menu

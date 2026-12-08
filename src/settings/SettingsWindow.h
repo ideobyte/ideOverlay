@@ -24,6 +24,7 @@ public:
     // them after a frame, never while drawing.
     virtual void OnRestartAsAdmin() = 0;
     virtual void OnStartWithWindows(bool on) = 0;  // on also fixes a task for an old copy
+    virtual void OnGetPawnIo() = 0;  // download PawnIO's installer and open it
 
 protected:
     ~SettingsListener() = default;
@@ -31,6 +32,12 @@ protected:
 
 // Start with Windows as the window shows it (mirrors sys::autostart::State).
 enum class Autostart { Off, On, OtherPath, Unknown };
+
+// CPU temperature as the window shows it (mirrors sensors::TempStatus).
+enum class CpuTemp { Ok, Unsupported, NotInstalled, NeedsAdmin, NotRunning, Failed, Excluded };
+
+// The Install PawnIO button's progress.
+enum class PawnIoGet { Idle, Downloading, Installing, Failed };
 
 struct RecentGame {
     std::wstring exe;
@@ -43,6 +50,11 @@ struct SettingsInfo {
     bool hotkeyOk[kActionCount] = {true, true, true, true};  // false: another app has it
     bool elevated = false;
     bool fpsNeedsAdmin = false;  // a frame stat is shown and can't be read without admin
+    bool tempNeedsAdmin = false; // CPU temp is shown and can't be read without admin
+    CpuTemp cpuTemp = CpuTemp::Ok;
+    std::wstring tempExcludedBy;  // for Excluded: the game that turned it off
+    PawnIoGet pawnIo = PawnIoGet::Idle;
+    int pawnIoPercent = 0;
     Autostart autostart = Autostart::Off;
     std::wstring autostartPath;  // what the task starts, for OtherPath
     std::vector<RecentGame> recentGames;  // games measured this session, newest first
@@ -84,6 +96,7 @@ private:
     void Build();
     float AdminNotice(float y, float w);
     float ShowColumn(float x, float y, float w);
+    float CpuTempNote(float x, float y, float w);
     float LookColumn(float x, float y, float w);
     float General(float y, float w);
     float StartWithWindows(float x, float y);

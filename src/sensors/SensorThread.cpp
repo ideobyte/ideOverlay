@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "sensors/CpuSensor.h"
+#include "sensors/CpuTemp.h"
 #include "sensors/GpuSensor.h"
 #include "settings/Settings.h"
 
@@ -81,6 +82,11 @@ void SensorThread::SetWanted(uint32_t stats) {
     if (wanted_.exchange(stats) != stats && wake_) SetEvent(wake_);
 }
 
+void SensorThread::RetryNow() {
+    retry_ = true;
+    if (wake_) SetEvent(wake_);
+}
+
 SensorValues SensorThread::Latest() {
     std::lock_guard lock(mutex_);
     return latest_;
@@ -90,14 +96,16 @@ void SensorThread::Run() {
     SetThreadDescription(GetCurrentThread(), L"ideOverlay sensors");
     Slot<CpuSensor> cpu;
     Slot<GpuSensor> gpu;
+    Slot<CpuTemp> temp;
     SensorValues v{};
 
     ULONGLONG next = GetTickCount64();
     while (!stop_) {
         const ULONGLONG now = GetTickCount64();
         const uint32_t wanted = wanted_;
+        if (retry_.exchange(false)) cpu.retryAt = gpu.retryAt = temp.retryAt = 0;
 
-        v = SensorValues{kNA, kNA, kNA, kNA, kNA, kNA, {}, kNA, kNA};
+        v = SensorValues{kNA, kNA, kNA, kNA, kNA, kNA, {}, kNA, kNA, kNA, TempStatus::Off};
 
         if (cpu.Ready((wanted & (st::CpuUsage | st::Cores)) != 0, now)) {
             if (!cpu.source.Sample((wanted & st::Cores) != 0, v.cpuUsage, v.coreUsage))
@@ -118,6 +126,11 @@ void SensorThread::Run() {
         }
 
         if (wanted & st::Ram) ReadMemory(v.ramUsedGB, v.ramTotalGB);
+
+        // PawnIO: opened only while CPU temp is shown, and closed (module unloaded) when not.
+        const bool wantTemp = (wanted & st::CpuTemp) != 0;
+        if (temp.Ready(wantTemp, now) && !temp.source.Sample(v.cpuTemp)) temp.Failed(now);
+        if (wantTemp) v.cpuTempStatus = temp.source.Status();
 
         {
             std::lock_guard lock(mutex_);

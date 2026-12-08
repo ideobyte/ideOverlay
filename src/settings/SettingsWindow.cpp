@@ -15,6 +15,7 @@
 
 #include "app/AppInfo.h"
 #include "settings/Hotkey.h"
+#include "sys/GetPawnIo.h"
 #include "sys/PickExe.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam,
@@ -55,7 +56,9 @@ constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBO
 // Work a click asks for that mustn't run while ImGui draws (a UAC prompt, a file dialog,
 // a restart): posted to the window and run from Handle.
 constexpr UINT kMsgLater = WM_APP + 50;
-enum LaterAction : WPARAM { kLaterRestartAdmin, kLaterStartOn, kLaterStartOff, kLaterBrowse };
+enum LaterAction : WPARAM {
+    kLaterRestartAdmin, kLaterStartOn, kLaterStartOff, kLaterBrowse, kLaterGetPawnIo, kLaterPawnIoSite
+};
 
 constexpr const char* kActionNames[kActionCount] = {"Show / hide", "Switch layout",
                                                     "Lock to game", "Open settings"};
@@ -137,11 +140,14 @@ int Segmented(const char* id, const char* const* labels, int n, int selected, fl
     return clicked;
 }
 
-// A checkbox and its label; returns true when clicked (and enabled).
-bool Check(const char* label, bool value, float x, float y, bool enabled = true) {
+// A checkbox and its label; returns true when clicked (and enabled). `dim` draws it faded
+// but leaves it clickable (a stat that can't be read right now).
+bool Check(const char* label, bool value, float x, float y, bool enabled = true, bool dim = false) {
     const float box = K(14), gap = K(6);
     const float h = std::max(ImGui::GetFontSize(), box);
     const Hit hit = Button(label, x, y, box + gap + TextW(label), h);
+    const bool clickable = enabled;
+    enabled = enabled && !dim;  // from here on: how it looks
     const float by = std::round(y + (h - box) * 0.5f);
     if (value) {
         Draw()->AddRectFilled({x, by}, {x + box, by + box}, Faded(kAccent, enabled), K(3));
@@ -155,7 +161,7 @@ bool Check(const char* label, bool value, float x, float y, bool enabled = true)
                         Faded(hit.hovered && enabled ? kText2 : kBorderStrong, enabled), K(3));
     }
     TextMid(x + box + gap, y, h, label, Faded(kText, enabled));
-    return hit.clicked && enabled;
+    return hit.clicked && clickable;
 }
 
 // A slider; returns true when the value changed. The wheel steps it too.
@@ -622,6 +628,12 @@ void SettingsWindow::RunLater(WPARAM action, LPARAM) {
             if (picker_) CloseHandle(picker_);
             picker_ = sys::pickexe::StartPicker(hwnd_);
             break;
+        case kLaterGetPawnIo:
+            if (listener_) listener_->OnGetPawnIo();
+            break;
+        case kLaterPawnIoSite:
+            sys::getpawnio::OpenSite();
+            break;
     }
     RequestFrames();
 }
@@ -719,13 +731,15 @@ void SettingsWindow::Build() {
     contentHeight_ = bottom;  // the window is refitted after this frame is shown
 }
 
-// Only while a frame stat is shown and can't be read: the app runs without admin rights.
+// Only while a stat that needs admin rights is shown and can't be read (FPS, CPU temp).
 float SettingsWindow::AdminNotice(float y, float w) {
-    if (!info_.fpsNeedsAdmin) return y;
+    if (!info_.fpsNeedsAdmin && !info_.tempNeedsAdmin) return y;
     const float h = K(44), px = K(14);
     Draw()->AddRectFilled({0, y}, {w, y + h}, kAmberBg);
     Draw()->AddLine({0, y + h - 1}, {w, y + h - 1}, kBorder);
-    const char* lead = "FPS needs administrator rights.";
+    const char* lead = !info_.tempNeedsAdmin ? "FPS needs administrator rights."
+                       : !info_.fpsNeedsAdmin ? "CPU temp needs administrator rights."
+                                              : "FPS and CPU temp need administrator rights.";
     TextMid(px, y, h, lead, kAmber);
     if (info_.autostart == Autostart::Off)
         TextMid(px + TextW(lead) + K(10), y, h, "Start with Windows fixes this for good.", kText2);
@@ -780,14 +794,85 @@ float SettingsWindow::ShowColumn(float x, float y, float w) {
             const StatItem& it = g.items[i];
             const float ix = px + (i % 2) * (colW + K(10));
             const float iy = cy + (i / 2) * (rowH + K(5));
-            if (Check(it.label, s.Has(it.bit), ix, iy)) {
+            // CPU temp is faded while it can't be read; the note below says why.
+            const bool dim = it.bit == st::CpuTemp && info_.cpuTemp != CpuTemp::Ok &&
+                             info_.cpuTemp != CpuTemp::Excluded;
+            if (Check(it.label, s.Has(it.bit), ix, iy, true, dim)) {
                 s.stats ^= it.bit;
                 Edited();
             }
         }
         cy += 2 * rowH + K(5);
     }
+    cy = CpuTempNote(px, cy, cw);
     return cy + K(14);
+}
+
+// Under CPU and memory: why CPU temp can't be read, and what to do about it. Admin rights
+// are the banner's job.
+float SettingsWindow::CpuTempNote(float x, float y, float w) {
+    const char* text = nullptr;
+    ImU32 color = kMuted;
+    const char* button = nullptr;
+    WPARAM action = 0;
+    std::string owned;
+    switch (info_.cpuTemp) {
+        case CpuTemp::Ok:
+        case CpuTemp::NeedsAdmin:
+            return y;
+        case CpuTemp::Excluded:
+            owned = "CPU temp is off while " + Utf8(info_.tempExcludedBy) + " runs.";
+            text = owned.c_str();
+            break;
+        case CpuTemp::Unsupported:
+            text = "CPU temp isn't supported on this CPU.";
+            break;
+        case CpuTemp::NotRunning:
+            text = "Restart Windows to finish installing PawnIO.";
+            color = kAmber;
+            break;
+        case CpuTemp::Failed:
+            text = "PawnIO is installed but couldn't read this CPU.";
+            color = kAmber;
+            break;
+        case CpuTemp::NotInstalled:
+            switch (info_.pawnIo) {
+                case PawnIoGet::Idle:
+                    text = "CPU temp needs PawnIO, a free driver.";
+                    button = "Install PawnIO";
+                    action = kLaterGetPawnIo;
+                    break;
+                case PawnIoGet::Downloading:
+                    owned = "Downloading PawnIO\xE2\x80\xA6 " + std::to_string(info_.pawnIoPercent) + "%";
+                    text = owned.c_str();
+                    break;
+                case PawnIoGet::Installing:
+                    text = "Finish in the PawnIO installer.";
+                    break;
+                case PawnIoGet::Failed:
+                    text = "Couldn't download PawnIO.";
+                    color = kAmber;
+                    button = "Open pawnio.eu";
+                    action = kLaterPawnIoSite;
+                    break;
+            }
+            break;
+    }
+    const float h = K(26);
+    y += K(10);
+    ImGui::PushFont(regular_, kSmall);
+    TextMid(x, y, h, text, color);
+    if (button) {
+        const float bw = std::round(TextW(button) + K(20));
+        if (OutlineButton(button, x + w - bw, y)) Later(action);
+    } else if (info_.cpuTemp == CpuTemp::NotInstalled && info_.pawnIo == PawnIoGet::Downloading) {
+        const float bw = K(110), by = std::round(y + h / 2 - K(2));
+        const float fill = bw * static_cast<float>(std::clamp(info_.pawnIoPercent, 0, 100)) / 100.0f;
+        Draw()->AddRectFilled({x + w - bw, by}, {x + w, by + K(4)}, kTrack, K(2));
+        Draw()->AddRectFilled({x + w - bw, by}, {x + w - bw + fill, by + K(4)}, kAccent, K(2));
+    }
+    ImGui::PopFont();
+    return y + h;
 }
 
 float SettingsWindow::LookColumn(float x, float y, float w) {
@@ -1061,8 +1146,13 @@ float SettingsWindow::ExcludedGames(float y, float w) {
             g.hide = !g.hide;
             Edited();
         }
-        // CPU temperature arrives in M6; until then this can't be changed.
-        Check("No CPU temp", g.noCpuTemp, tempX, cy, false);
+        if (Check("No CPU temp", g.noCpuTemp, tempX, cy)) {
+            g.noCpuTemp = !g.noCpuTemp;
+            Edited();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Stops reading CPU temperature while this game runs.\n"
+                              "PawnIO itself stays installed and loaded by Windows.");
         if (IconButton("remove", "\xC3\x97", right - xW, y + (rowH - K(26)) / 2)) remove = static_cast<int>(i);
         ImGui::PopID();
         y += rowH;

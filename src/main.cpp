@@ -9,6 +9,7 @@
 #include "app/AppInfo.h"
 #include "sys/Autostart.h"
 #include "sys/Elevation.h"
+#include "sys/GetPawnIo.h"
 #include "sys/PickExe.h"
 
 namespace {
@@ -19,6 +20,8 @@ struct Args {
     bool removeTask = false;  // elevated on request: remove Start with Windows, then exit
     DWORD afterPid = 0;       // the copy this one replaces: wait for it to exit first
     HWND pickFor = nullptr;   // a file-picker helper for this settings window
+    HWND pawnIoFor = nullptr; // a PawnIO download helper reporting to this window...
+    UINT pawnIoMsg = 0;       // ...with this message
     bool openSettings = false;
 };
 
@@ -35,6 +38,10 @@ Args ParseArgs() {
         else if (!wcscmp(s, app::kArgOpenSettings)) a.openSettings = true;
         else if (!wcscmp(s, sys::pickexe::kArg) && i + 1 < argc)
             a.pickFor = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(_wcstoui64(argv[++i], nullptr, 10)));
+        else if (!wcscmp(s, sys::getpawnio::kArg) && i + 2 < argc) {
+            a.pawnIoFor = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(_wcstoui64(argv[++i], nullptr, 10)));
+            a.pawnIoMsg = wcstoul(argv[++i], nullptr, 10);
+        }
         else if (!wcscmp(s, app::kArgAfter) && i + 1 < argc) a.afterPid = wcstoul(argv[++i], nullptr, 10);
     }
     LocalFree(argv);
@@ -71,6 +78,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (args.pickFor) {
         if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
             sys::pickexe::RunPicker(args.pickFor);
+            CoUninitialize();
+        }
+        return 0;
+    }
+
+    // A helper that downloads and opens PawnIO's installer (sys/GetPawnIo.h); not the app.
+    if (args.pawnIoFor) {
+        if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+            sys::getpawnio::Run(args.pawnIoFor, args.pawnIoMsg);
             CoUninitialize();
         }
         return 0;

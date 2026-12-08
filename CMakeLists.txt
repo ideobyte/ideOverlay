@@ -61,6 +61,7 @@ add_executable(ideOverlay WIN32
     src/overlay/OverlayWindow.cpp
     src/overlay/Renderer.cpp
     src/sensors/CpuSensor.cpp
+    src/sensors/CpuTemp.cpp
     src/sensors/GpuSensor.cpp
     src/sensors/SensorThread.cpp
     src/settings/Hotkey.cpp
@@ -68,10 +69,12 @@ add_executable(ideOverlay WIN32
     src/settings/SettingsWindow.cpp
     src/sys/Autostart.cpp
     src/sys/Elevation.cpp
+    src/sys/GetPawnIo.cpp
     src/sys/PickExe.cpp
     src/sys/Monitors.cpp
     src/sys/Tray.cpp
     res/app.manifest
+    res/app.rc  # PawnIO's AMD module (third_party/pawnio-modules)
 )
 
 target_include_directories(ideOverlay PRIVATE src)
@@ -87,13 +90,15 @@ target_compile_definitions(ideOverlay PRIVATE
 target_compile_options(ideOverlay PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /arch:AVX2)
 
 target_link_libraries(ideOverlay PRIVATE
-    d2d1 dwrite user32 gdi32 shell32 shcore ole32 oleaut32 pdh taskschd
+    d2d1 dwrite user32 gdi32 shell32 shcore ole32 oleaut32 pdh taskschd winhttp bcrypt
 )
 
 target_link_options(ideOverlay PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)
 
-# The settings window's graphics DLLs load only when it first opens, not at startup.
+# The settings window's graphics DLLs load only when it first opens, not at startup, and
+# the download helper's (WinHTTP, CNG hashing) only in that helper.
 target_link_libraries(ideOverlay PRIVATE delayimp)
 target_link_options(ideOverlay PRIVATE
     /DELAYLOAD:d3d11.dll /DELAYLOAD:dxgi.dll /DELAYLOAD:d3dcompiler_47.dll /DELAYLOAD:dwmapi.dll
+    /DELAYLOAD:winhttp.dll /DELAYLOAD:bcrypt.dll
     /DELAY:UNLOAD)

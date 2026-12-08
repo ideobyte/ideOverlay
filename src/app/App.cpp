@@ -16,6 +16,7 @@
 #include "settings/SettingsFile.h"
 #include "sys/Autostart.h"
 #include "sys/Elevation.h"
+#include "sys/GetPawnIo.h"
 #include "sys/Monitors.h"
 
 namespace app {
@@ -103,6 +104,11 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 
 App::~App() {
     settingsWindow_.Close();
+    if (pawnIoHelper_) {
+        // A download stops with the app; an open installer is left to finish.
+        if (pawnIo_ == settings::PawnIoGet::Downloading) TerminateProcess(pawnIoHelper_, 0);
+        CloseHandle(pawnIoHelper_);
+    }
     if (saveDue_) SaveNow();
     frames_.Stop();  // stops our ETW session so none is left behind
     sensors_.Stop();
@@ -163,7 +169,7 @@ bool App::Init(HINSTANCE instance, const StartOptions& options) {
                                       &App::OnWinEvent, 0, 0,
                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
-    sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
+    sensors_.SetWanted(SensorStats());
     sensors_.Start(controller_, WM_APP_SENSORS);
     frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
     frames_.Start(kEtwSessionName);
@@ -247,6 +253,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             OnSensors();
             return 0;
 
+        case WM_APP_PAWNIO:
+            OnPawnIoProgress(wp, lp);
+            return 0;
+
         case WM_APP_COMMAND:
             if (wp != kMenuExit) OnMenuCommand(static_cast<UINT>(wp));
             return 0;
@@ -286,6 +296,8 @@ void App::ShowTrayMenu(POINT pt) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, FrameStatusText().c_str());
     if (!excludedHide_.empty())
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, (L"Hidden: " + excludedHide_ + L" is excluded").c_str());
+    if (!excludedNoTemp_.empty() && settings_.Has(st::CpuTemp))
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, (L"CPU temp off: " + excludedNoTemp_ + L" is excluded").c_str());
     Item(menu, kMenuLock, L"Lock to this game" + keys(settings::Action::Lock), frameInfo_.locked);
     Separator(menu);
     Item(menu, kMenuExit, L"Exit", false);
@@ -355,7 +367,7 @@ void App::OnHotkey(int id) {
 void App::SettingsChanged() {
     excludedAt_ = 0;  // the excluded list may have changed: check on the next tick
     ++settingsRev_;
-    sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
+    sensors_.SetWanted(SensorStats());
     frames_.SetWanted(WantFrames(), settings_.visible && settings_.Has(st::Graph) && settings_.stats != st::Fps);
     UpdateTimers();
     Redraw(true);
@@ -389,6 +401,11 @@ settings::SettingsInfo App::Info() const {
     for (int i = 0; i < settings::kActionCount; ++i) info.hotkeyOk[i] = hotkeyOk_[i];
     info.elevated = elevated_;
     info.fpsNeedsAdmin = frameInfo_.status == frames::Status::NoAccess;
+    info.cpuTemp = CpuTempState();
+    info.tempNeedsAdmin = info.cpuTemp == settings::CpuTemp::NeedsAdmin && settings_.Has(st::CpuTemp);
+    info.tempExcludedBy = excludedNoTemp_;
+    info.pawnIo = pawnIo_;
+    info.pawnIoPercent = pawnIoPercent_;
     switch (autostart_.state) {
         case sys::autostart::State::None: info.autostart = settings::Autostart::Off; break;
         case sys::autostart::State::Ok: info.autostart = settings::Autostart::On; break;
@@ -404,6 +421,8 @@ settings::SettingsInfo App::Info() const {
 void App::OpenSettings() {
     const bool wasOpen = settingsWindow_.IsOpen();
     if (!wasOpen) {
+        // A failed download offers the button again next time.
+        if (pawnIo_ == settings::PawnIoGet::Failed) pawnIo_ = settings::PawnIoGet::Idle;
         // The task can change outside the app (Task Scheduler, another copy).
         autostart_ = sys::autostart::Query();
         CoFreeUnusedLibrariesEx(0, 0);
@@ -436,6 +455,61 @@ void App::OnSettingsClosed() {
 void App::OnRestartAsAdmin() { RestartElevated(/*installTask=*/false); }
 
 void App::OnStartWithWindows(bool on) { SetStartWithWindows(on); }
+
+uint32_t App::SensorStats() const {
+    if (!settings_.visible) return 0;
+    // An excluded game that turns CPU temp off: PawnIO is closed while it runs.
+    return settings_.stats & ~(excludedNoTemp_.empty() ? 0u : static_cast<uint32_t>(st::CpuTemp));
+}
+
+settings::CpuTemp App::CpuTempState() const {
+    if (!excludedNoTemp_.empty()) return settings::CpuTemp::Excluded;
+    // While it is being read, the sensor thread knows best; otherwise check what can be
+    // told without opening the driver.
+    const sensors::TempStatus t = tempStatus_ != sensors::TempStatus::Off ? tempStatus_ : sensors::ProbeCpuTemp();
+    switch (t) {
+        case sensors::TempStatus::Unsupported: return settings::CpuTemp::Unsupported;
+        case sensors::TempStatus::NotInstalled: return settings::CpuTemp::NotInstalled;
+        case sensors::TempStatus::NeedsAdmin: return settings::CpuTemp::NeedsAdmin;
+        case sensors::TempStatus::NotRunning: return settings::CpuTemp::NotRunning;
+        case sensors::TempStatus::Failed: return settings::CpuTemp::Failed;
+        default: return settings::CpuTemp::Ok;
+    }
+}
+
+void App::OnGetPawnIo() {
+    if (pawnIoHelper_ && WaitForSingleObject(pawnIoHelper_, 0) == WAIT_TIMEOUT) return;  // one at a time
+    if (pawnIoHelper_) CloseHandle(pawnIoHelper_);
+    pawnIoHelper_ = sys::getpawnio::Start(controller_, WM_APP_PAWNIO);
+    pawnIo_ = pawnIoHelper_ ? settings::PawnIoGet::Downloading : settings::PawnIoGet::Failed;
+    pawnIoPercent_ = 0;
+    settingsWindow_.Refresh(Info());
+}
+
+void App::OnPawnIoProgress(WPARAM stage, LPARAM value) {
+    using namespace sys::getpawnio;
+    switch (stage) {
+        case kProgress:
+            pawnIo_ = settings::PawnIoGet::Downloading;
+            pawnIoPercent_ = static_cast<int>(value);
+            break;
+        case kInstalling:
+            pawnIo_ = settings::PawnIoGet::Installing;
+            break;
+        case kDone:
+        case kCancelled:
+            // Installed or not, look again now: the note follows what is there.
+            pawnIo_ = settings::PawnIoGet::Idle;
+            sensors_.RetryNow();
+            break;
+        case kFailed:
+            pawnIo_ = settings::PawnIoGet::Failed;
+            break;
+        default:
+            return;
+    }
+    settingsWindow_.Refresh(Info());
+}
 
 void App::UpdateTimers() {
     // The graph needs ~30 redraws a second; everything else updates 4 times a second.
@@ -471,27 +545,30 @@ void App::CheckExclusive(ULONGLONG now) {
 }
 
 void App::CheckExcluded(ULONGLONG now) {
-    if (settings_.excluded.empty()) {
-        excludedHide_.clear();
-        return;
-    }
-    if (now - excludedAt_ < kExcludedMs) return;
-    excludedAt_ = now;
-    std::wstring found;
-    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe{sizeof(pe)};
-        for (BOOL ok = Process32FirstW(snap, &pe); ok && found.empty(); ok = Process32NextW(snap, &pe)) {
-            for (const settings::ExcludedGame& g : settings_.excluded) {
-                if (g.hide && CompareStringOrdinal(pe.szExeFile, -1, g.exe.c_str(), -1, TRUE) == CSTR_EQUAL) {
-                    found = g.exe;
-                    break;
+    std::wstring hide, noTemp;
+    if (!settings_.excluded.empty()) {
+        if (now - excludedAt_ < kExcludedMs) return;
+        excludedAt_ = now;
+        const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{sizeof(pe)};
+            for (BOOL ok = Process32FirstW(snap, &pe); ok && (hide.empty() || noTemp.empty());
+                 ok = Process32NextW(snap, &pe)) {
+                for (const settings::ExcludedGame& g : settings_.excluded) {
+                    if (CompareStringOrdinal(pe.szExeFile, -1, g.exe.c_str(), -1, TRUE) != CSTR_EQUAL) continue;
+                    if (g.hide && hide.empty()) hide = g.exe;
+                    if (g.noCpuTemp && noTemp.empty()) noTemp = g.exe;
                 }
             }
+            CloseHandle(snap);
         }
-        CloseHandle(snap);
     }
-    excludedHide_ = found;
+    excludedHide_ = hide;
+    if (noTemp != excludedNoTemp_) {
+        excludedNoTemp_ = noTemp;
+        sensors_.SetWanted(SensorStats());
+        settingsWindow_.Refresh(Info());
+    }
 }
 
 void App::RestartElevated(bool installTask) {
@@ -650,6 +727,10 @@ void App::NoteRecentGame() {
 
 void App::OnSensors() {
     const sensors::SensorValues v = sensors_.Latest();
+    if (v.cpuTempStatus != tempStatus_) {
+        tempStatus_ = v.cpuTempStatus;
+        settingsWindow_.Refresh(Info());  // the note under CPU and memory, the admin banner
+    }
     Snapshot& s = snapshot_;
     bool changed = false;
     auto set = [&changed](float& dst, float src) {
@@ -663,6 +744,7 @@ void App::OnSensors() {
     set(s.vramTotalGB, v.vramTotalGB);
     set(s.gpuClockMHz, v.gpuClockMHz);
     set(s.cpuUsage, v.cpuUsage);
+    set(s.cpuTemp, v.cpuTemp);
     set(s.ramUsedGB, v.ramUsedGB);
     set(s.ramTotalGB, v.ramTotalGB);
     if (s.coreUsage.size() != v.coreUsage.size()) {

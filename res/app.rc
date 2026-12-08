@@ -1,0 +1,4 @@
+#include "../src/app/Resources.h"
+
+// PawnIO's signed AMD module (LGPL-2.1), unmodified; see third_party/pawnio-modules/README.md.
+IDR_PAWNIO_AMD17 RCDATA "../third_party/pawnio-modules/AMDFamily17.bin"
