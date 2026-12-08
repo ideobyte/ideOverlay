@@ -91,8 +91,10 @@ struct Settings {
     bool otherMonitorIfExclusive = true;  // acted on in M5
     bool sessionSummary = false;          // acted on in M7
 
-    // MOD_CONTROL | MOD_SHIFT = 0x0006.
-    Hotkey hotkeys[kActionCount] = {{0x0006, 'O'}, {0x0006, 'L'}, {0x0006, 'P'}, {0x0006, 'S'}};
+    // MOD_ALT | MOD_SHIFT = 0x0005, MOD_CONTROL | MOD_SHIFT = 0x0006. Show/hide is Alt+Shift+O:
+    // another program held Ctrl+Shift+O on the dev machine, and Ctrl+Alt is AltGr on many
+    // keyboard layouts.
+    Hotkey hotkeys[kActionCount] = {{0x0005, 'O'}, {0x0006, 'L'}, {0x0006, 'P'}, {0x0006, 'S'}};
 
     // Not saved: the overlay always starts visible, so a hide can't outlive a restart and
     // look like the overlay vanished.
