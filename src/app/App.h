@@ -8,6 +8,7 @@
 #include "app/Snapshot.h"
 #include "overlay/OverlayWindow.h"
 #include "overlay/Renderer.h"
+#include "sensors/SensorThread.h"
 #include "settings/Settings.h"
 #include "sys/Tray.h"
 
@@ -37,6 +38,7 @@ private:
     void SettingsChanged();
     void UpdateTimers();
     void Tick();
+    void OnSensors();
     void Redraw(bool force);
 
     HMONITOR CurrentMonitor() const;
@@ -57,7 +59,8 @@ private:
     settings::Settings settings_;
     uint64_t settingsRev_ = 1;
     Snapshot snapshot_;
-    FakeSource fake_;
+    FakeSource fake_;  // frame data until M3
+    sensors::SensorThread sensors_;
 
     // What the base layer was last drawn from. Graph-only updates don't change it.
     struct BaseKey {

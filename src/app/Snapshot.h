@@ -24,7 +24,6 @@ struct Snapshot {
     float vramUsedGB = kNA;
     float vramTotalGB = kNA;
     float gpuClockMHz = kNA;
-    float gpuPowerW = kNA;
 
     // CPU and memory (M2, CPU temp in M6)
     float cpuUsage = kNA;  // %

@@ -184,7 +184,7 @@ private:
                     {V(Fix1(d_.vramUsedGB)), U(L"/" + Int(d_.vramTotalGB) + L" GB")});
         if (s_.Has(st::GpuClock))
             TextRow(rows, L"Clock", gpu_,
-                    {V(Int(d_.gpuClockMHz)), U(L"MHz"), V(L" "), V(Int(d_.gpuPowerW)), U(L"W")});
+                    {V(Int(d_.gpuClockMHz)), U(L" MHz")});
 
         Runs cpu;
         if (s_.Has(st::CpuUsage)) Join(cpu, {V(Int(d_.cpuUsage, 3)), U(L"%")}, V(L" "));
@@ -278,8 +278,7 @@ private:
         if (s_.Has(st::Vram))
             Join(gpu, {V(Fix1(d_.vramUsedGB)), U(L"/" + Int(d_.vramTotalGB) + L"G")}, V(L" "));
         if (s_.Has(st::GpuClock))
-            Join(gpu, {V(Int(d_.gpuClockMHz)), U(L"MHz"), V(L" "), V(Int(d_.gpuPowerW)), U(L"W")},
-                 V(L" "));
+            Join(gpu, {V(Int(d_.gpuClockMHz)), U(L"MHz")}, V(L" "));
         if (!gpu.empty()) {
             gpu.insert(gpu.begin(), {L(L"GPU", gpu_), V(L" ")});
             groups.push_back({text(gpu)});

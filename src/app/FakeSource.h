@@ -5,8 +5,8 @@
 
 namespace app {
 
-// Placeholder numbers matching the mockup, used until real sensors (M2) and frame
-// data (M3) exist. Produces a frame-time stream with occasional spikes for the graph.
+// Placeholder frame data (FPS, frame time, lows) until the real frame source (M3).
+// Produces a frame-time stream with occasional spikes for the graph.
 class FakeSource {
 public:
     void Update(Snapshot& s, double nowMs);

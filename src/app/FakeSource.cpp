@@ -14,17 +14,6 @@ void FakeSource::Update(Snapshot& s, double now) {
         s.frameMs = 1000.0f / fps_;
         s.low1 = 118;
         s.low01 = 96;
-        s.gpuUsage = 97;
-        s.gpuTemp = 64;
-        s.vramUsedGB = 11.2f;
-        s.vramTotalGB = 16;
-        s.gpuClockMHz = 2790;
-        s.gpuPowerW = 285;
-        s.cpuUsage = 41;
-        s.cpuTemp = 72;
-        s.coreUsage = {70, 45, 90, 30, 55, 20, 38, 25};
-        s.ramUsedGB = 14.8f;
-        s.ramTotalGB = 32;
         ++s.valuesRev;
     }
 

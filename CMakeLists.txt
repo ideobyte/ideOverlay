@@ -16,6 +16,9 @@ add_executable(ideOverlay WIN32
     src/overlay/Layout.cpp
     src/overlay/OverlayWindow.cpp
     src/overlay/Renderer.cpp
+    src/sensors/CpuSensor.cpp
+    src/sensors/GpuSensor.cpp
+    src/sensors/SensorThread.cpp
     src/sys/Monitors.cpp
     src/sys/Tray.cpp
     res/app.manifest
@@ -33,7 +36,7 @@ target_compile_definitions(ideOverlay PRIVATE
 target_compile_options(ideOverlay PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus /arch:AVX2)
 
 target_link_libraries(ideOverlay PRIVATE
-    d2d1 dwrite user32 gdi32 shell32 shcore ole32
+    d2d1 dwrite user32 gdi32 shell32 shcore ole32 pdh
 )
 
 target_link_options(ideOverlay PRIVATE $<$<CONFIG:Release>:/OPT:REF /OPT:ICF>)

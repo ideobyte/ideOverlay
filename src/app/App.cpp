@@ -50,7 +50,7 @@ constexpr uint32_t kPresets[] = {settings::kPresetFpsOnly, settings::kPresetEsse
 constexpr const wchar_t* kPresetNames[] = {L"FPS only", L"Essentials", L"All"};
 constexpr const wchar_t* kStatNames[st::Count] = {
     L"FPS",       L"Frame time",          L"1% / 0.1% lows", L"Frame-time graph",
-    L"GPU usage", L"GPU temperature",     L"VRAM",           L"GPU clock and power",
+    L"GPU usage", L"GPU temperature",     L"VRAM",           L"GPU clock",
     L"CPU usage", L"CPU temperature",     L"Per-core bars",  L"RAM"};
 constexpr const wchar_t* kCornerNames[] = {L"Top-left", L"Top-right", L"Bottom-left",
                                            L"Bottom-right"};
@@ -81,6 +81,7 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 }  // namespace
 
 App::~App() {
+    sensors_.Stop();
     if (foregroundHook_) UnhookWinEvent(foregroundHook_);
     if (controller_) {
         UnregisterHotKey(controller_, kHotkeyShowHide);
@@ -127,6 +128,9 @@ bool App::Init(HINSTANCE instance) {
     foregroundHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                       &App::OnWinEvent, 0, 0,
                                       WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+
+    sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
+    sensors_.Start(controller_, WM_APP_SENSORS);
 
     fake_.Update(snapshot_, NowMs());
     Redraw(true);
@@ -199,6 +203,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             Redraw(true);
             return 0;
 
+        case WM_APP_SENSORS:
+            OnSensors();
+            return 0;
+
         case WM_APP_COMMAND:
             if (wp != kMenuExit) OnMenuCommand(static_cast<UINT>(wp));
             return 0;
@@ -224,7 +232,7 @@ void App::OnTrayEvent(WPARAM wp, LPARAM lp) {
 void App::ShowTrayMenu(POINT pt) {
     const settings::Settings& s = settings_;
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"ideOverlay (M1 test menu)");
+    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"ideOverlay (test menu)");
     Separator(menu);
     Item(menu, kMenuShowHide, L"Show overlay\tCtrl+Shift+O", s.visible);
 
@@ -330,6 +338,7 @@ void App::OnHotkey(int id) {
 
 void App::SettingsChanged() {
     ++settingsRev_;
+    sensors_.SetWanted(settings_.visible ? settings_.stats : 0);
     UpdateTimers();
     Redraw(true);
 }
@@ -346,6 +355,35 @@ void App::Tick() {
     overlay_.ReassertTopmost(/*force=*/false);
     fake_.Update(snapshot_, NowMs());
     Redraw(false);
+}
+
+void App::OnSensors() {
+    const sensors::SensorValues v = sensors_.Latest();
+    Snapshot& s = snapshot_;
+    bool changed = false;
+    auto set = [&changed](float& dst, float src) {
+        if (dst == src || (std::isnan(dst) && std::isnan(src))) return;
+        dst = src;
+        changed = true;
+    };
+    set(s.gpuUsage, v.gpuUsage);
+    set(s.gpuTemp, v.gpuTemp);
+    set(s.vramUsedGB, v.vramUsedGB);
+    set(s.vramTotalGB, v.vramTotalGB);
+    set(s.gpuClockMHz, v.gpuClockMHz);
+    set(s.cpuUsage, v.cpuUsage);
+    set(s.ramUsedGB, v.ramUsedGB);
+    set(s.ramTotalGB, v.ramTotalGB);
+    if (s.coreUsage.size() != v.coreUsage.size()) {
+        s.coreUsage = v.coreUsage;
+        changed = true;
+    } else {
+        for (size_t i = 0; i < v.coreUsage.size(); ++i) set(s.coreUsage[i], v.coreUsage[i]);
+    }
+    if (changed) {
+        ++s.valuesRev;
+        Redraw(false);
+    }
 }
 
 HMONITOR App::CurrentMonitor() const {
