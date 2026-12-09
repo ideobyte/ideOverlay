@@ -67,7 +67,7 @@ add_executable(ideOverlay WIN32
     src/sensors/SensorThread.cpp
     src/settings/Hotkey.cpp
     src/settings/SettingsFile.cpp
-    src/settings/SettingsWindow.cpp
+    src/settings/SettingsDrawer.cpp
     src/sys/Autostart.cpp
     src/sys/Elevation.cpp
     src/sys/GetPawnIo.cpp

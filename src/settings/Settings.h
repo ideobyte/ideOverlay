@@ -11,7 +11,14 @@ namespace settings {
 
 enum class Layout : uint8_t { Block, Bar };
 enum class Effect : uint8_t { Shadow, Outline };
-enum class Corner : uint8_t { TopLeft, TopRight, BottomLeft, BottomRight };
+// Where the overlay sits: the four corners, then (M9) the middle of each edge.
+enum class Corner : uint8_t {
+    TopLeft, TopRight, BottomLeft, BottomRight, TopCenter, BottomCenter, MiddleLeft, MiddleRight
+};
+inline constexpr int kCornerCount = 8;
+
+// The screen edge the settings drawer slides in from (M9). Top and bottom aren't designed yet.
+enum class PanelEdge : uint8_t { Left, Right };
 
 namespace stat {
 enum : uint32_t {
@@ -100,6 +107,7 @@ struct Settings {
     int monitor = kMonitorGame;  // or 0 = primary, then left to right
     bool otherMonitorIfExclusive = true;
     bool sessionSummary = false;          // acted on in M7
+    PanelEdge panelEdge = PanelEdge::Left;
     std::vector<ExcludedGame> excluded;
 
     // All on Alt+Shift (MOD_ALT | MOD_SHIFT = 0x0005). Global hotkeys take their keys from every

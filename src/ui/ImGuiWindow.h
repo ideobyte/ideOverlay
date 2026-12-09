@@ -8,6 +8,7 @@
 
 struct ImGuiContext;
 struct ImFont;
+typedef unsigned int ImU32;
 
 namespace ui {
 
@@ -29,6 +30,12 @@ protected:
     // `activate` false: shown on top but without taking the keyboard (a window nobody asked for).
     bool Create(HINSTANCE instance, const wchar_t* className, const std::wstring& title, float width,
                 float initialHeight, bool activate = true);
+    // A borderless panel (the settings drawer, M9): topmost, no taskbar button, client area
+    // = the whole window, rounded corners and a shadow from Windows. Created hidden at
+    // `rect` (screen px); the caller moves and shows it. Also loads the mono and icon fonts.
+    bool CreatePanel(HINSTANCE instance, const wchar_t* className, const std::wstring& title,
+                     const RECT& rect, float scale);
+    void PaintNow();  // draw a frame right away (before showing a panel)
     void Destroy();  // nothing if closed; the window's own Close() calls it
     void Raise(bool activate = true);  // bring the open window to the front
     void RequestFrames(int n = 3);
@@ -43,10 +50,14 @@ protected:
     virtual bool BeforeImGui(UINT, WPARAM, LPARAM, LRESULT&) { return false; }
     virtual bool OnMessage(UINT, WPARAM, LPARAM, LRESULT&) { return false; }
     virtual void OnDeactivate() {}
+    virtual void OnActivate() {}
+    virtual ImU32 ClearColor() const;  // behind everything drawn
 
     HWND hwnd_ = nullptr;
     ImFont* regular_ = nullptr;
     ImFont* semibold_ = nullptr;
+    ImFont* mono_ = nullptr;   // panels only: Cascadia Mono, else Consolas
+    ImFont* icons_ = nullptr;  // panels only: Segoe Fluent Icons, else Segoe MDL2 Assets
     float scale_ = 1.0f;
 
 private:
@@ -70,6 +81,7 @@ private:
     HINSTANCE instance_ = nullptr;
     HICON smallIcon_ = nullptr, bigIcon_ = nullptr;
     int pendingFrames_ = 0;
+    bool panel_ = false;
     float contentHeight_ = 0;
 
     static int openCount_;  // windows open now, for unloading the shader compiler

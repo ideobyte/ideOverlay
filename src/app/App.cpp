@@ -108,7 +108,7 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 }  // namespace
 
 App::~App() {
-    settingsWindow_.Close();
+    drawer_.CloseNow();
     summaryWindow_.Close();
     if (pawnIoHelper_) {
         // A download stops with the app; an open installer is left to finish.
@@ -250,7 +250,7 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DISPLAYCHANGE:
             monitors_ = sys::EnumerateMonitors();
             gameMonitorStale_ = true;
-            settingsWindow_.Refresh(Info());
+            drawer_.Refresh(Info());
             Redraw(true);
             return 0;
 
@@ -350,7 +350,7 @@ void App::OnMenuCommand(UINT id) {
     else if (in(kMenuEffect, 2)) s.effect = static_cast<settings::Effect>(id - kMenuEffect);
     else if (in(kMenuStrength, std::size(kStrengths))) s.Strength() = kStrengths[id - kMenuStrength];
     else if (in(kMenuBackground, std::size(kBackgrounds))) s.background = kBackgrounds[id - kMenuBackground];
-    else if (in(kMenuCorner, 4)) s.corner = static_cast<settings::Corner>(id - kMenuCorner);
+    else if (in(kMenuCorner, settings::kCornerCount)) s.corner = static_cast<settings::Corner>(id - kMenuCorner);
     else if (in(kMenuEdge, std::size(kEdges))) s.edgePx = kEdges[id - kMenuEdge];
     else if (in(kMenuMonitor, monitors_.size())) s.monitor = static_cast<int>(id - kMenuMonitor);
     else return;
@@ -363,7 +363,9 @@ void App::OnHotkey(int id) {
             frames_.ToggleLock();
             return;
         case settings::Action::OpenSettings:
-            OpenSettings();
+            // The hotkey opens the drawer and closes it again.
+            if (drawer_.IsShown()) drawer_.Close();
+            else OpenSettings();
             return;
         case settings::Action::ShowHide:
             settings_.visible = !settings_.visible;
@@ -387,7 +389,7 @@ void App::SettingsChanged() {
     if (!settings_.sessionSummary) peaks_.clear();
     UpdateTimers();
     Redraw(true);
-    settingsWindow_.Refresh(Info());
+    drawer_.Refresh(Info());
     // Written a moment after the last change, so dragging a slider is one save.
     saveDue_ = true;
     SetTimer(controller_, kSaveTimer, kSaveMs, nullptr);
@@ -429,13 +431,14 @@ settings::SettingsInfo App::Info() const {
         case sys::autostart::State::Unknown: info.autostart = settings::Autostart::Unknown; break;
     }
     info.autostartPath = autostart_.path;
+    if (frameInfo_.pid) info.game = frameInfo_.process;
     for (const std::wstring& exe : recentGames_)
         info.recentGames.push_back({exe, frameInfo_.pid != 0 && exe == frameInfo_.process});
     return info;
 }
 
 void App::OpenSettings() {
-    const bool wasOpen = settingsWindow_.IsOpen();
+    const bool wasOpen = drawer_.IsOpen();
     if (!wasOpen) {
         // A failed download offers the button again next time.
         if (pawnIo_ == settings::PawnIoGet::Failed) pawnIo_ = settings::PawnIoGet::Idle;
@@ -443,8 +446,8 @@ void App::OpenSettings() {
         autostart_ = sys::autostart::Query();
         CoFreeUnusedLibrariesEx(0, 0);
     }
-    settingsWindow_.Open(instance_, settings_, *this, Info());
-    if (!wasOpen && settingsWindow_.IsOpen()) {
+    drawer_.Open(instance_, settings_, *this, Info(), CurrentMonitor());
+    if (!wasOpen && drawer_.IsOpen()) {
         PullFrames();  // the sample frame stats, if no game runs
         Redraw(false);
     }
@@ -459,8 +462,10 @@ void App::OnHotkeyCapture(bool capturing) {
     // While a new shortcut is typed, ours must not fire (or swallow the keys).
     if (capturing) UnregisterHotkeys();
     else RegisterHotkeys();
-    settingsWindow_.Refresh(Info());
+    drawer_.Refresh(Info());
 }
+
+void App::OnPanelMoved() { Redraw(true); }  // the overlay steps aside or comes back
 
 void App::OnSettingsClosed() {
     if (saveDue_) SaveNow();
@@ -499,7 +504,7 @@ void App::OnGetPawnIo() {
     pawnIoHelper_ = sys::getpawnio::Start(controller_, WM_APP_PAWNIO);
     pawnIo_ = pawnIoHelper_ ? settings::PawnIoGet::Downloading : settings::PawnIoGet::Failed;
     pawnIoPercent_ = 0;
-    settingsWindow_.Refresh(Info());
+    drawer_.Refresh(Info());
 }
 
 void App::OnPawnIoProgress(WPARAM stage, LPARAM value) {
@@ -524,7 +529,7 @@ void App::OnPawnIoProgress(WPARAM stage, LPARAM value) {
         default:
             return;
     }
-    settingsWindow_.Refresh(Info());
+    drawer_.Refresh(Info());
 }
 
 void App::UpdateTimers() {
@@ -583,14 +588,14 @@ void App::CheckExcluded(ULONGLONG now) {
     if (noTemp != excludedNoTemp_) {
         excludedNoTemp_ = noTemp;
         sensors_.SetWanted(SensorStats());
-        settingsWindow_.Refresh(Info());
+        drawer_.Refresh(Info());
     }
 }
 
 void App::RestartElevated(bool installTask) {
     std::wstring args = std::wstring(kArgAfter) + L" " + std::to_wstring(GetCurrentProcessId());
     if (installTask) args += std::wstring(L" ") + kArgInstallTask;
-    if (settingsWindow_.IsOpen()) args += std::wstring(L" ") + kArgOpenSettings;
+    if (drawer_.IsOpen()) args += std::wstring(L" ") + kArgOpenSettings;
     if (saveDue_) SaveNow();
     const HANDLE child = sys::StartElevated(args);
     if (!child) return;  // the prompt was refused: carry on as we are
@@ -617,7 +622,7 @@ void App::SetStartWithWindows(bool on) {
 void App::RefreshAutostart() {
     autostart_ = sys::autostart::Query();
     CoFreeUnusedLibrariesEx(0, 0);  // Task Scheduler's DLLs aren't needed until next time
-    settingsWindow_.Refresh(Info());
+    drawer_.Refresh(Info());
 }
 
 namespace {
@@ -695,11 +700,11 @@ void App::PullFrames() {
         lastStatus_ = f.status;
         lastPid_ = f.pid;
         NoteRecentGame();
-        settingsWindow_.Refresh(Info());  // the admin notice, the Add game menu
+        drawer_.Refresh(Info());  // the admin notice, the Add game menu
     }
     // With settings open and no game, sample values stand in so the look can be judged;
     // never when frames can't be read, so a sample can't pass for a reading.
-    const bool placeholder = settingsWindow_.IsOpen() && f.pid == 0 && f.status == frames::Status::Running;
+    const bool placeholder = drawer_.IsOpen() && f.pid == 0 && f.status == frames::Status::Running;
     const bool switched = placeholder != placeholder_;
     placeholder_ = placeholder;
 
@@ -769,7 +774,7 @@ void App::OnSensors() {
     const sensors::SensorValues v = sensors_.Latest();
     if (v.cpuTempStatus != tempStatus_) {
         tempStatus_ = v.cpuTempStatus;
-        settingsWindow_.Refresh(Info());  // the note under CPU and memory, the admin banner
+        drawer_.Refresh(Info());  // the note under CPU and memory, the admin banner
     }
     Snapshot& s = snapshot_;
     bool changed = false;
@@ -828,13 +833,27 @@ HMONITOR App::CurrentMonitor() const {
 POINT App::PlatePosition(HMONITOR monitor, SIZE plate, float scale) const {
     const RECT r = sys::MonitorRect(monitor);
     const int e = static_cast<int>(std::lround(settings_.edgePx * scale));
+    const LONG left = r.left + e, right = r.right - e - plate.cx, midX = (r.left + r.right - plate.cx) / 2;
+    const LONG top = r.top + e, bottom = r.bottom - e - plate.cy, midY = (r.top + r.bottom - plate.cy) / 2;
+    POINT p{left, top};
     switch (settings_.corner) {
-        case settings::Corner::TopLeft: return {r.left + e, r.top + e};
-        case settings::Corner::TopRight: return {r.right - e - plate.cx, r.top + e};
-        case settings::Corner::BottomLeft: return {r.left + e, r.bottom - e - plate.cy};
-        case settings::Corner::BottomRight: return {r.right - e - plate.cx, r.bottom - e - plate.cy};
+        case settings::Corner::TopLeft: p = {left, top}; break;
+        case settings::Corner::TopRight: p = {right, top}; break;
+        case settings::Corner::BottomLeft: p = {left, bottom}; break;
+        case settings::Corner::BottomRight: p = {right, bottom}; break;
+        case settings::Corner::TopCenter: p = {midX, top}; break;
+        case settings::Corner::BottomCenter: p = {midX, bottom}; break;
+        case settings::Corner::MiddleLeft: p = {left, midY}; break;
+        case settings::Corner::MiddleRight: p = {right, midY}; break;
     }
-    return {r.left + e, r.top + e};
+    // While the settings drawer is open over it, the overlay draws beside the drawer, so
+    // changes stay in view (PLAN.md, "Settings drawer").
+    RECT d{};
+    if (drawer_.Covers(d) && d.left < p.x + plate.cx && p.x < d.right && d.top < p.y + plate.cy &&
+        p.y < d.bottom) {
+        p.x = d.left <= r.left ? d.right + e : d.left - e - plate.cx;
+    }
+    return p;
 }
 
 void App::Redraw(bool force) {

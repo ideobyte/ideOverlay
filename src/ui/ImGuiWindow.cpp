@@ -25,6 +25,37 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+// A thick frame with no non-client area: Windows still gives it rounded corners and a shadow.
+constexpr DWORD kPanelStyle = WS_POPUP | WS_THICKFRAME;
+constexpr DWORD kPanelExStyle = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+
+bool RegisterOnce(HINSTANCE instance, const wchar_t* className, WNDPROC proc) {
+    WNDCLASSEXW existing{sizeof(existing)};
+    if (GetClassInfoExW(instance, className, &existing)) return true;
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = proc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP));
+    wc.lpszClassName = className;
+    return RegisterClassExW(&wc) != 0;
+}
+
+std::string FontPath(const char* file) {
+    char windows[MAX_PATH] = {};
+    GetWindowsDirectoryA(windows, MAX_PATH);
+    const std::string path = std::string(windows) + "\\Fonts\\" + file;
+    return GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES ? std::string() : path;
+}
+
+// Fonts installed for one user only live under %LOCALAPPDATA%.
+std::string UserFontPath(const char* file) {
+    char local[MAX_PATH] = {};
+    if (!GetEnvironmentVariableA("LOCALAPPDATA", local, MAX_PATH)) return {};
+    const std::string path = std::string(local) + "\\Microsoft\\Windows\\Fonts\\" + file;
+    return GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES ? std::string() : path;
+}
 
 }  // namespace
 
@@ -37,17 +68,8 @@ ImGuiWindow::~ImGuiWindow() { Destroy(); }
 bool ImGuiWindow::Create(HINSTANCE instance, const wchar_t* className, const std::wstring& title,
                          float width, float initialHeight, bool activate) {
     if (hwnd_) return true;
-    WNDCLASSEXW existing{sizeof(existing)};
-    if (!GetClassInfoExW(instance, className, &existing)) {
-        WNDCLASSEXW wc{sizeof(wc)};
-        wc.style = CS_HREDRAW | CS_VREDRAW;
-        wc.lpfnWndProc = &ImGuiWindow::Proc;
-        wc.hInstance = instance;
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP));
-        wc.lpszClassName = className;
-        if (!RegisterClassExW(&wc)) return false;
-    }
+    panel_ = false;
+    if (!RegisterOnce(instance, className, &ImGuiWindow::Proc)) return false;
 
     // Open on the monitor with the mouse (where the tray icon or the game is).
     POINT cursor{};
@@ -98,6 +120,44 @@ bool ImGuiWindow::Create(HINSTANCE instance, const wchar_t* className, const std
     return true;
 }
 
+bool ImGuiWindow::CreatePanel(HINSTANCE instance, const wchar_t* className, const std::wstring& title,
+                              const RECT& rect, float scale) {
+    if (hwnd_) return true;
+    panel_ = true;
+    if (!RegisterOnce(instance, className, &ImGuiWindow::Proc)) return false;
+    scale_ = scale;
+    if (!CreateWindowExW(kPanelExStyle, className, title.c_str(), kPanelStyle, rect.left, rect.top,
+                         rect.right - rect.left, rect.bottom - rect.top, nullptr, nullptr, instance, this)) {
+        hwnd_ = nullptr;
+        return false;
+    }
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    const DWM_WINDOW_CORNER_PREFERENCE round = DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &round, sizeof(round));
+    const COLORREF noBorder = DWMWA_COLOR_NONE;  // the panel draws its own edge line
+    DwmSetWindowAttribute(hwnd_, DWMWA_BORDER_COLOR, &noBorder, sizeof(noBorder));
+    instance_ = instance;
+    if (!CreateDevice()) {
+        const HWND failed = hwnd_;
+        hwnd_ = nullptr;
+        DestroyWindow(failed);
+        return false;
+    }
+    ++openCount_;
+    CreateTarget();
+    SetupImGui();
+    return true;
+}
+
+void ImGuiWindow::PaintNow() {
+    if (!hwnd_) return;
+    pendingFrames_ = std::max(pendingFrames_, 2);
+    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+}
+
+ImU32 ImGuiWindow::ClearColor() const { return kSurface; }
+
 void ImGuiWindow::Destroy() {
     if (!hwnd_) return;
     if (imgui_) {
@@ -106,7 +166,7 @@ void ImGuiWindow::Destroy() {
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext(imgui_);
         imgui_ = nullptr;
-        regular_ = semibold_ = nullptr;
+        regular_ = semibold_ = mono_ = icons_ = nullptr;
     }
     rtv_.Reset();
     swap_.Reset();
@@ -223,6 +283,18 @@ void ImGuiWindow::SetupImGui() {
     semibold_ = font("seguisb.ttf");
     if (!semibold_) semibold_ = regular_;
     io.FontDefault = regular_;
+    if (panel_) {
+        auto file = [&](const std::string& path) -> ImFont* {
+            return path.empty() ? nullptr : io.Fonts->AddFontFromFileTTF(path.c_str(), kFont);
+        };
+        // The overlay's font: Cascadia Mono when installed, else Consolas.
+        mono_ = file(FontPath("CascadiaMono.ttf"));
+        if (!mono_) mono_ = file(UserFontPath("CascadiaMono.ttf"));
+        if (!mono_) mono_ = file(FontPath("consola.ttf"));
+        if (!mono_) mono_ = regular_;
+        icons_ = file(FontPath("SegoeIcons.ttf"));            // Windows 11
+        if (!icons_) icons_ = file(FontPath("segmdl2.ttf"));  // Windows 10, same code points
+    }
 
     ImGui_ImplWin32_Init(hwnd_);
     ImGui_ImplDX11_Init(device_.Get(), context_.Get());
@@ -276,13 +348,13 @@ void ImGuiWindow::RenderFrame() {
     contentHeight_ = Build();
     if (!hwnd_) return;  // a click in Build closed the window
     ImGui::Render();
-    const ImVec4 bg = ImGui::ColorConvertU32ToFloat4(kSurface);
+    const ImVec4 bg = ImGui::ColorConvertU32ToFloat4(ClearColor());
     const float clear[4] = {bg.x, bg.y, bg.z, 1.0f};
     context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context_->ClearRenderTargetView(rtv_.Get(), clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     swap_->Present(1, 0);
-    FitHeight(contentHeight_);
+    if (!panel_) FitHeight(contentHeight_);
     // ImGui takes queued input one button change per frame. Keep drawing until it has taken
     // all of it, or a quick click arriving with other input waits for the next mouse move.
     if (!GImGui->InputEventsQueue.empty()) RequestFrames(1);
@@ -345,7 +417,16 @@ LRESULT ImGuiWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) OnDeactivate();
+            else OnActivate();
             RequestFrames();
+            break;
+
+        case WM_NCCALCSIZE:
+            if (panel_ && wp) return 0;  // the client area is the whole window
+            break;
+
+        case WM_NCHITTEST:
+            if (panel_) return HTCLIENT;  // no resizing from the thick frame
             break;
 
         case WM_SIZE:
@@ -356,6 +437,9 @@ LRESULT ImGuiWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_DPICHANGED: {
+            // A panel keeps the place and scale it was given: it belongs to one monitor, and
+            // only crosses into the next one while it slides.
+            if (panel_) return 0;
             scale_ = static_cast<float>(HIWORD(wp)) / 96.0f;
             SetIcons(HIWORD(wp));
             const RECT* r = reinterpret_cast<const RECT*>(lp);

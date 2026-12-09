@@ -20,7 +20,9 @@ constexpr const char* kStatKeys[st::Count] = {
     "fps",       "frame_time", "lows",   "graph",     "gpu_usage", "gpu_temp",
     "vram",      "gpu_clock",  "cpu_usage", "cpu_temp", "cores",   "ram"};
 constexpr const char* kColorKeys[] = {"white", "green", "amber", "yellow", "cyan", "magenta"};
-constexpr const char* kCornerKeys[] = {"top-left", "top-right", "bottom-left", "bottom-right"};
+constexpr const char* kCornerKeys[] = {"top-left", "top-right", "bottom-left", "bottom-right",
+                                       "top-center", "bottom-center", "middle-left", "middle-right"};
+constexpr const char* kPanelKeys[] = {"left", "right"};
 constexpr const char* kActionKeys[kActionCount] = {"show_hide", "switch_layout", "lock",
                                                    "open_settings"};
 static_assert(std::size(kColorKeys) == kValueColorCount);
@@ -141,6 +143,8 @@ void Apply(Settings& s, std::string_view key, std::string_view v) {
         if (Bool(v, b)) s.otherMonitorIfExclusive = b;
     } else if (key == "session_summary") {
         if (Bool(v, b)) s.sessionSummary = b;
+    } else if (key == "panel") {
+        if (Pick(v, kPanelKeys, i)) s.panelEdge = static_cast<PanelEdge>(i);
     } else if (Pick(key, kActionKeys, i)) {
         Hotkey h;
         if (ParseHotkey(v, h)) s.hotkeys[i] = h;
@@ -174,12 +178,13 @@ std::string Render(const Settings& s) {
     line("outline_strength", std::to_string(s.outlineStrength));
     line("background", std::to_string(s.background));
     out += "\r\n[position]\r\n";
-    line("corner", kCornerKeys[static_cast<int>(s.corner) & 3]);
+    line("corner", kCornerKeys[std::clamp(static_cast<int>(s.corner), 0, kCornerCount - 1)]);
     line("edge_px", std::to_string(s.edgePx));
     line("monitor", s.monitor == kMonitorGame ? "game" : std::to_string(s.monitor + 1));
     line("other_monitor_if_exclusive", s.otherMonitorIfExclusive ? "1" : "0");
     out += "\r\n[general]\r\n";
     line("session_summary", s.sessionSummary ? "1" : "0");
+    line("panel", kPanelKeys[s.panelEdge == PanelEdge::Right ? 1 : 0]);
     out += "\r\n[hotkeys]\r\n";
     for (int i = 0; i < kActionCount; ++i) line(kActionKeys[i], HotkeyText(s.hotkeys[i]));
     out += "\r\n[";

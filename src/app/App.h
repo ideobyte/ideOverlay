@@ -14,7 +14,7 @@
 #include "overlay/Renderer.h"
 #include "sensors/SensorThread.h"
 #include "settings/Settings.h"
-#include "settings/SettingsWindow.h"
+#include "settings/SettingsDrawer.h"
 #include "sys/Autostart.h"
 #include "sys/Tray.h"
 #include "ui/SummaryWindow.h"
@@ -24,7 +24,7 @@ namespace app {
 // How this copy was started (see main.cpp).
 struct StartOptions {
     bool installTask = false;   // elevated on request to set up Start with Windows
-    bool openSettings = false;  // restarted from the settings window: open it again
+    bool openSettings = false;  // restarted from the settings drawer: open it again
 };
 
 // Owns the hidden controller window (tray, timers, hotkeys, broadcasts) and wires the
@@ -73,6 +73,7 @@ private:
     void OnSettingsEdited(bool hotkeysChanged) override;
     void OnHotkeyCapture(bool capturing) override;
     void OnSettingsClosed() override;
+    void OnPanelMoved() override;
     void OnRestartAsAdmin() override;
     void OnStartWithWindows(bool on) override;
     void OnGetPawnIo() override;
@@ -105,7 +106,7 @@ private:
     uint64_t settingsRev_ = 1;
     bool saveDue_ = false;  // a change not yet written to settings.ini
     bool hotkeyOk_[settings::kActionCount] = {};
-    settings::SettingsWindow settingsWindow_;
+    settings::SettingsDrawer drawer_;
     bool placeholder_ = false;  // settings open and no game: show sample frame stats
 
     // "Same as the game": the monitor of the game's window, rechecked when the game or the
