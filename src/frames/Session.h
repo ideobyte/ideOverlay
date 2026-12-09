@@ -8,7 +8,7 @@
 
 namespace frames {
 
-// One game's whole session, for the summary after it closes (PLAN.md, "Session summary").
+// One game's whole session, for the summary after it closes.
 struct SessionResult {
     uint32_t pid = 0;
     std::wstring exe;
@@ -18,7 +18,7 @@ struct SessionResult {
     float avgFps = 0, low1 = 0, low01 = 0;  // 0 when there were no frames
     uint32_t stutters = 0;      // frames that took over 50 ms
     std::vector<uint16_t> perSecond;  // frames in each second since the start
-    // Frame generation seen for most of the session (PLAN.md, M8): avgFps stays the
+    // Frame generation seen for most of the session: avgFps stays the
     // rate frames were shown; realFps, the lows, stutters and perSecond are real frames.
     bool frameGen = false;
     float realFps = 0;

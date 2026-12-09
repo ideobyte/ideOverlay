@@ -57,7 +57,7 @@ private:
     settings::SettingsInfo Info() const;
     void UpdateGameMonitor();
 
-    // Admin rights and Start with Windows (PLAN.md).
+    // Admin rights and Start with Windows.
     void RestartElevated(bool installTask);   // one UAC prompt; this copy exits if accepted
     void NoteRecentGame();                    // the measured game, for Excluded games' Add menu
     void SetStartWithWindows(bool on);

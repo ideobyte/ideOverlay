@@ -12,7 +12,7 @@ constexpr double kKeepSeconds = 10.0;
 // recording it would wreck the lows for the next 10 seconds.
 constexpr double kMaxFrameSeconds = 2.0;
 
-// Frame generation (PLAN.md, M8). Measured with DLSS 2×: the generated
+// Frame generation. Measured with DLSS 2×: the generated
 // and the real frame are presented ~1.1 ms apart (never over 3 ms), one pair per real
 // frame; without frame gen no gap was under 3 ms.
 constexpr double kGroupMs = 3.0;           // a present this soon after the last joins its group...

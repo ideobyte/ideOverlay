@@ -1,4 +1,4 @@
-; ideOverlay's setup (PLAN.md M10). Built by `.\build.ps1 installer` with Inno Setup 6:
+; ideOverlay's setup. Built by `.\build.ps1 installer` with Inno Setup 6:
 ; installs for all users into Program Files, sets up Start with Windows through the app
 ; itself, and closes and restarts a running copy when upgrading.
 

@@ -72,7 +72,7 @@ constexpr uint32_t kPresets[] = {settings::kPresetFpsOnly, settings::kPresetEsse
 constexpr double kMinSessionSeconds = 120;
 
 // Shown while the settings window is open and no game runs, so every frame stat has a
-// value to judge the look by (PLAN.md).
+// value to judge the look by.
 constexpr frames::FrameSummary kPlaceholder{144.0f, 6.9f, 118.0f, 96.0f};
 std::vector<float> PlaceholderFrames() {
     std::vector<float> f(240);
@@ -967,7 +967,7 @@ POINT App::PlatePosition(HMONITOR monitor, SIZE plate, float scale) const {
         case settings::Corner::MiddleRight: p = {right, midY}; break;
     }
     // While the settings drawer is open over it, the overlay draws beside the drawer, so
-    // changes stay in view (PLAN.md, "Settings drawer").
+    // changes stay in view.
     RECT d{};
     if (drawer_.Covers(d) && d.left < p.x + plate.cx && p.x < d.right && d.top < p.y + plate.cy &&
         p.y < d.bottom) {

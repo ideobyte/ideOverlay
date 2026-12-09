@@ -9,7 +9,7 @@ using Microsoft::WRL::ComPtr;
 namespace overlay {
 namespace {
 
-// PLAN.md: Cascadia Mono, falling back to Consolas.
+// Cascadia Mono, falling back to Consolas.
 constexpr const wchar_t* kFontCandidates[] = {L"Cascadia Mono", L"Consolas"};
 
 double NowMs() {

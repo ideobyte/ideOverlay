@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-// Release signatures (PLAN.md M11): each setup on GitHub has a `.sig` next to it, an ECDSA
+// Release signatures: each setup on GitHub has a `.sig` next to it, an ECDSA
 // P-256 signature made with a private key that never leaves the developer's PC
 // (tools/signrelease). The app holds the public half (sys/ReleaseKey.h) and installs an
 // update only if its signature matches. Header-only, so the tool shares it.

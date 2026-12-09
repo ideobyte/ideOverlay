@@ -1,4 +1,4 @@
-// Release signing for ideOverlay's updates (PLAN.md M11). Build: tools\build-tools.ps1.
+// Release signing for ideOverlay's updates. Build: tools\build-tools.ps1.
 //
 //   signrelease keygen <private-key-file> [<ReleaseKey.h>]
 //       Makes the key pair once. The private key goes to a new file (never overwritten):

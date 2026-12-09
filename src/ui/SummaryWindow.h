@@ -17,7 +17,7 @@ struct SessionSummary {
     float vramPeakGB = std::numeric_limits<float>::quiet_NaN();
 };
 
-// The session summary (PLAN.md, "Session summary"): opens when a game closes, with its
+// The session summary: opens when a game closes, with its
 // average FPS, lows, FPS over the session, stutters and peaks, and Copy / Close.
 class SummaryWindow : public ImGuiWindow {
 public:

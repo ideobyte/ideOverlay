@@ -5,7 +5,7 @@
 #include "imgui.h"
 
 // The look and the drawing helpers shared by the app's ImGui windows (settings, session
-// summary). Colors and metrics from docs/design-mockup.html, in logical px; positions are
+// summary). Colors and metrics from the design mockup, in logical px; positions are
 // client pixels (one viewport at 0,0).
 namespace ui {
 

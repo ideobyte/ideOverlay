@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-// The user's choices. Defaults and value lists come from PLAN.md (locked design).
+// The user's choices. Defaults and value lists are the locked design.
 // Saved to settings.ini (SettingsFile); a missing or bad value falls back to its default.
 namespace settings {
 
@@ -82,7 +82,7 @@ struct Hotkey {
     bool operator==(const Hotkey&) const = default;
 };
 
-// A game whose anti-cheat might object (PLAN.md, "Anti-cheat"). Applies while its process runs.
+// A game whose anti-cheat might object. Applies while its process runs.
 struct ExcludedGame {
     std::wstring exe;        // file name, e.g. eldenring.exe; matched without regard to case
     bool hide = true;        // hide the overlay

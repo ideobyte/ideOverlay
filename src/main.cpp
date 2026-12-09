@@ -86,7 +86,7 @@ bool PokeRunningCopy(HANDLE& mutex) {
 }
 
 // Launched by hand without admin rights while Start with Windows is set up: start the
-// task, which brings the app up elevated with no prompt, and step aside (PLAN.md).
+// task, which brings the app up elevated with no prompt, and step aside.
 bool HandOffToTask() {
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return false;
     const sys::autostart::State state = sys::autostart::Query().state;

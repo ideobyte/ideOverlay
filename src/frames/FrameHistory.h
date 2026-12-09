@@ -19,7 +19,7 @@ struct FrameSummary {
 // what in-game counters and other overlays show). Windows are anchored at the newest
 // present, not at "now": ETW hands events over up to a second late.
 //
-// Frame generation (PLAN.md, M8): generated frames are presented back to back with the
+// Frame generation: generated frames are presented back to back with the
 // real one, so presents arriving within 3 ms (and well inside the usual gap) are grouped,
 // one group per real frame. When most gaps over the last 2 s are that short and the
 // groups have a steady size, frame generation counts as on.

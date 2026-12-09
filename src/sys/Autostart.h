@@ -1,7 +1,7 @@
 #pragma once
 #include <string>
 
-// "Start with Windows" (PLAN.md, "Admin rights and autostart"): a Task Scheduler task that
+// "Start with Windows": a Task Scheduler task that
 // starts the app at logon with the user's full (administrator) rights and no prompt.
 // The task itself is the setting: nothing about it is kept in settings.ini.
 // Needs COM initialized on the calling thread.

@@ -4,7 +4,7 @@
 #include <string>
 #include <string_view>
 
-// Updates from GitHub (PLAN.md M11). Like the PawnIO helper, the network work runs in a
+// Updates from GitHub. Like the PawnIO helper, the network work runs in a
 // short-lived copy of the app, so WinHTTP and TLS never stay in the overlay's memory.
 //   StartCheck runs `ideOverlay.exe --check-update <owner> <message>`: it asks GitHub for
 //   the latest release and posts kNone, kAvailable (lParam: Pack(version)) or kCheckFailed.

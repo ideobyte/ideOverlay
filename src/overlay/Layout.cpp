@@ -13,7 +13,7 @@ namespace {
 namespace st = settings::stat;
 using settings::Rgb;
 
-// All spacing in em, taken from the locked mockup (PLAN.md, visual design).
+// All spacing in em, taken from the locked mockup.
 constexpr float kPadX = 0.67f;
 constexpr float kPadY = 0.33f;
 constexpr float kRowH = 1.45f;
@@ -67,7 +67,7 @@ public:
                                                        settings::kValueColorCount - 1)].rgb);
         const uint32_t vrgb = settings::kValueColors[std::clamp(
                                   s.valueColor, 0, settings::kValueColorCount - 1)].rgb;
-        // A label that would match the value color turns white (PLAN.md).
+        // A label that would match the value color turns white.
         auto label = [&](uint32_t rgb) { return Rgb(rgb == vrgb ? 0xFFFFFF : rgb); };
         frame_ = label(settings::kLabelFrame);
         gpu_ = label(settings::kLabelGpu);
@@ -90,8 +90,8 @@ private:
     Run U(std::wstring t) const { return Run{std::move(t), unit_, true}; }
     static Run L(std::wstring t, const D2D1_COLOR_F& c) { return Run{std::move(t), c, false}; }
 
-    // FPS, and with frame generation the real rate after it in the units color: "238 (60)"
-    // (PLAN.md, M8). The real rate keeps 3 digits' room, taken in front of the whole
+    // FPS, and with frame generation the real rate after it in the units color: "238 (60)".
+    // The real rate keeps 3 digits' room, taken in front of the whole
     // value (unit-sized, so the width matches exactly), so the box only changes width
     // when frame gen turns on or off.
     Runs FpsValue(const wchar_t* lead = L"") const {

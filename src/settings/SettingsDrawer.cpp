@@ -19,7 +19,7 @@ namespace {
 using namespace ui;
 namespace st = stat;
 
-// ---- Look (PLAN.md §2 "Settings drawer") ----
+// ---- Look ----
 // Sizes are logical px (K() scales them).
 // The whole drawer is drawn 30% larger than its logical sizes below (the mockup's
 // sizes read small on a 1440p screen at 100%; 15% was still too small).

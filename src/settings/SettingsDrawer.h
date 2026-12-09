@@ -68,7 +68,7 @@ struct SettingsInfo {
     bool installed = false;  // from the setup; a portable copy only links to the release page
 };
 
-// The settings drawer (PLAN.md §2 "Settings drawer", M9): a panel that slides in from the
+// The settings drawer: a panel that slides in from the
 // left or right edge of the overlay's monitor, with a sidebar of pages. On
 // ui::ImGuiWindow, so it costs nothing while closed and draws only on input.
 class SettingsDrawer : public ui::ImGuiWindow {
