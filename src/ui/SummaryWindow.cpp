@@ -130,7 +130,9 @@ float SummaryWindow::Build() {
     const float avgW = TextW(values[0].c_str());
     ImGui::PopFont();
     ImGui::PushFont(regular_, kSmall);
-    Text(px + avgW + K(4), y + bigH - ImGui::GetFontSize() - K(3), "fps", kMuted);
+    // With frame generation, the real rate after the shown one: "238 (60) fps" (M8).
+    const std::string unit = r.frameGen ? "(" + Whole(r.realFps) + ") fps" : std::string("fps");
+    Text(px + avgW + K(4), y + bigH - ImGui::GetFontSize() - K(3), unit.c_str(), kMuted);
     ImGui::PopFont();
     y += bigH + K(6);
 
@@ -242,7 +244,8 @@ float SummaryWindow::Chart(float x, float y, float w, float h) {
 void SummaryWindow::Copy() {
     const frames::SessionResult& r = s_.session;
     std::string text = exe_ + ", " + when_ + "\r\n";
-    text += "Average " + Whole(r.avgFps) + " fps, 1% low " + Whole(r.low1) + ", 0.1% low " + Whole(r.low01) + "\r\n";
+    text += "Average " + Whole(r.avgFps) + (r.frameGen ? " (" + Whole(r.realFps) + " real)" : std::string()) +
+            " fps, 1% low " + Whole(r.low1) + ", 0.1% low " + Whole(r.low01) + "\r\n";
     text += "Stutters over 50 ms: " + std::to_string(r.stutters);
     std::string peaks;
     auto add = [&peaks](const std::string& item) { peaks += (peaks.empty() ? "" : ", ") + item; };

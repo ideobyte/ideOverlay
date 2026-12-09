@@ -90,6 +90,20 @@ private:
     Run U(std::wstring t) const { return Run{std::move(t), unit_, true}; }
     static Run L(std::wstring t, const D2D1_COLOR_F& c) { return Run{std::move(t), c, false}; }
 
+    // FPS, and with frame generation the real rate after it in the units color: "238 (60)"
+    // (PLAN.md, M8). The real rate keeps 3 digits' room, taken in front of the whole
+    // value (unit-sized, so the width matches exactly), so the box only changes width
+    // when frame gen turns on or off.
+    Runs FpsValue(const wchar_t* lead = L"") const {
+        if (!Ok(d_.realFps)) return {V(lead + Int(d_.fps, 3))};
+        const std::wstring real = L"(" + Int(d_.realFps) + L")";
+        Runs r;
+        if (real.size() < 5) r.push_back(U(std::wstring(5 - real.size(), L' ')));
+        r.push_back(V(lead + Int(d_.fps, 3)));
+        r.push_back(U(L" " + real));
+        return r;
+    }
+
     Measured Measure(const Runs& runs) {
         std::wstring text;
         for (const Run& r : runs) text += r.text;
@@ -144,7 +158,7 @@ private:
 
     // ---- FPS only: just the number -------------------------------------------------
     void BuildFpsOnly() {
-        Measured v = Measure({V(Int(d_.fps, 3))});
+        Measured v = Measure(FpsValue());
         scene_.width = std::ceil(v.width + 2 * Em(kPadX));
         scene_.height = std::ceil(Em(kRowH) + 2 * Em(kPadY));
         AddText(v, Em(kPadX), RowBaseline(Em(kPadY)));
@@ -168,7 +182,7 @@ private:
 
     void BuildBlock() {
         std::vector<Row> rows;
-        if (s_.Has(st::Fps)) TextRow(rows, L"FPS", frame_, {V(Int(d_.fps, 3))});
+        if (s_.Has(st::Fps)) TextRow(rows, L"FPS", frame_, FpsValue());
         if (s_.Has(st::FrameTime))
             TextRow(rows, L"Frame", frame_, {V(Fix1(d_.frameMs, 4)), U(L" ms")});
         if (s_.Has(st::Lows))
@@ -264,7 +278,11 @@ private:
         };
 
         std::vector<Seg> frame;
-        if (s_.Has(st::Fps)) join(frame, text({L(L"FPS", frame_), V(L" " + Int(d_.fps, 3))}));
+        if (s_.Has(st::Fps)) {
+            Runs fps{L(L"FPS", frame_)};
+            for (Run& r : FpsValue(L" ")) fps.push_back(std::move(r));
+            join(frame, text(fps));
+        }
         if (s_.Has(st::Lows))
             join(frame, text({L(L"1%", frame_), V(L" " + Int(d_.low1, 3) + L" "),
                               L(L"0.1%", frame_), V(L" " + Int(d_.low01, 3))}));

@@ -716,6 +716,7 @@ void App::PullFrames() {
             changed = true;
         };
         set(snapshot_.fps, sum.fps, 1.0f);
+        set(snapshot_.realFps, sum.realFps, 1.0f);
         set(snapshot_.frameMs, sum.frameMs, 0.1f);
         set(snapshot_.low1, sum.low1, 1.0f);
         set(snapshot_.low01, sum.low01, 1.0f);
@@ -723,9 +724,9 @@ void App::PullFrames() {
         if (frameLog_ && !switched) {
             SYSTEMTIME t;
             GetLocalTime(&t);
-            fwprintf(frameLog_, L"%02d:%02d:%02d.%03d status=%d pid=%u name=%s locked=%d fps=%.1f ms=%.2f low1=%.1f low01=%.1f lag=%.0f\n",
+            fwprintf(frameLog_, L"%02d:%02d:%02d.%03d status=%d pid=%u name=%s locked=%d fps=%.1f real=%.1f ms=%.2f low1=%.1f low01=%.1f lag=%.0f\n",
                      t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, static_cast<int>(f.status), f.pid,
-                     f.process.c_str(), f.locked ? 1 : 0, f.summary.fps, f.summary.frameMs,
+                     f.process.c_str(), f.locked ? 1 : 0, f.summary.fps, f.summary.realFps, f.summary.frameMs,
                      f.summary.low1, f.summary.low01, f.lagMs);
             fflush(frameLog_);
         }

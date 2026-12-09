@@ -13,6 +13,7 @@ inline constexpr float kNA = std::numeric_limits<float>::quiet_NaN();
 struct Snapshot {
     // Frames (M3)
     float fps = kNA;
+    float realFps = kNA;  // frame generation seen: real frames a second (M8), shown as "238 (60)"
     float frameMs = kNA;
     float low1 = kNA;   // 1% low, FPS
     float low01 = kNA;  // 0.1% low, FPS

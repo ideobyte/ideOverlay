@@ -257,7 +257,8 @@ void FrameTracker::Consume(double freq) {
         if (!sessions_.empty()) {
             auto s = sessions_.find(p->ProcessId);
             if (s != sessions_.end() && s->second.swapchain == p->SwapChainAddress)
-                s->second.recorder.Add(p->PresentStartTime, p->SwapChainAddress);
+                s->second.recorder.Add(p->PresentStartTime, p->SwapChainAddress,
+                                       it->second.history.StartedGroup(), it->second.history.FrameGen());
         }
     }
 
@@ -427,7 +428,8 @@ void FrameTracker::Publish(bool summarize) {
         const FrameSummary s = chain ? chain->history.Summarize() : FrameSummary{kNA, kNA, kNA, kNA};
         auto same = [](float a, float b) { return a == b || (a != a && b != b); };
         changed |= !same(s.fps, v.summary.fps) || !same(s.frameMs, v.summary.frameMs) ||
-                   !same(s.low1, v.summary.low1) || !same(s.low01, v.summary.low01);
+                   !same(s.low1, v.summary.low1) || !same(s.low01, v.summary.low01) ||
+                   !same(s.realFps, v.summary.realFps);
         v.summary = s;
     }
     if (changed) {

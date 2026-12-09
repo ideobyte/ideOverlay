@@ -29,6 +29,7 @@ struct Args {
     UINT pawnIoMsg = 0;       // ...with this message
     bool openSettings = false;
     bool demoSummary = false; // debug builds: show the session summary with made-up data
+    bool demoFrameGen = false; // ...as a frame-gen session (--demo-summary-fg)
 };
 
 Args ParseArgs() {
@@ -43,6 +44,7 @@ Args ParseArgs() {
         else if (!wcscmp(s, app::kArgRemoveTask)) a.removeTask = true;
         else if (!wcscmp(s, app::kArgOpenSettings)) a.openSettings = true;
         else if (!wcscmp(s, L"--demo-summary")) a.demoSummary = true;
+        else if (!wcscmp(s, L"--demo-summary-fg")) a.demoSummary = a.demoFrameGen = true;
         else if (!wcscmp(s, sys::pickexe::kArg) && i + 1 < argc)
             a.pickFor = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(_wcstoui64(argv[++i], nullptr, 10)));
         else if (!wcscmp(s, sys::getpawnio::kArg) && i + 2 < argc) {
@@ -79,7 +81,7 @@ bool HandOffToTask() {
 #ifndef NDEBUG
 // Debug builds: the session summary with a made-up 47-minute session (a pause, a dip, some
 // stutters), for working on its look without playing a game.
-void DemoSummary(HINSTANCE instance) {
+void DemoSummary(HINSTANCE instance, bool frameGen) {
     ui::SessionSummary s;
     frames::SessionResult& r = s.session;
     r.exe = L"Cyberpunk2077.exe";
@@ -100,6 +102,14 @@ void DemoSummary(HINSTANCE instance) {
     r.low1 = 96.2f;
     r.low01 = 61.4f;
     r.stutters = 12;
+    if (frameGen) {  // DLSS 4x at about 60 real frames
+        r.frameGen = true;
+        r.realFps = 59.6f;
+        r.avgFps = 238.4f;
+        r.low1 = 41.3f;
+        r.low01 = 27.9f;
+        for (uint16_t& v : r.perSecond) v = static_cast<uint16_t>(v * 60 / 142);
+    }
     s.gpuTempPeak = 71;
     s.cpuTempPeak = 78;
     s.vramPeakGB = 9.4f;
@@ -139,7 +149,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
 #ifndef NDEBUG
     if (args.demoSummary) {
-        DemoSummary(instance);
+        DemoSummary(instance, args.demoFrameGen);
         return 0;
     }
 #endif
