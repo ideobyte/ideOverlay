@@ -13,6 +13,7 @@
 #include "backends/imgui_impl_dx11.h"
 #include "backends/imgui_impl_win32.h"
 
+#include "sys/AppIcon.h"
 #include "ui/Widgets.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam,
@@ -43,7 +44,7 @@ bool ImGuiWindow::Create(HINSTANCE instance, const wchar_t* className, const std
         wc.lpfnWndProc = &ImGuiWindow::Proc;
         wc.hInstance = instance;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP));
         wc.lpszClassName = className;
         if (!RegisterClassExW(&wc)) return false;
     }
@@ -75,6 +76,8 @@ bool ImGuiWindow::Create(HINSTANCE instance, const wchar_t* className, const std
     const COLORREF caption = RGB(0x26, 0x26, 0x26);
     DwmSetWindowAttribute(hwnd_, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
     scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
+    instance_ = instance;
+    SetIcons(GetDpiForWindow(hwnd_));
 
     if (!CreateDevice()) {
         const HWND failed = hwnd_;
@@ -119,6 +122,25 @@ void ImGuiWindow::Destroy() {
     const HWND h = hwnd_;
     hwnd_ = nullptr;
     DestroyWindow(h);
+    // The window no longer uses them once it is gone.
+    if (smallIcon_) DestroyIcon(smallIcon_);
+    if (bigIcon_) DestroyIcon(bigIcon_);
+    smallIcon_ = bigIcon_ = nullptr;
+}
+
+void ImGuiWindow::SetIcons(UINT dpi) {
+    HICON sm = sys::LoadAppIcon(instance_, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
+    HICON lg = sys::LoadAppIcon(instance_, GetSystemMetricsForDpi(SM_CXICON, dpi));
+    if (sm) SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(sm));
+    if (lg) SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(lg));
+    if (sm) {
+        if (smallIcon_) DestroyIcon(smallIcon_);
+        smallIcon_ = sm;
+    }
+    if (lg) {
+        if (bigIcon_) DestroyIcon(bigIcon_);
+        bigIcon_ = lg;
+    }
 }
 
 void ImGuiWindow::Raise(bool activate) {
@@ -335,6 +357,7 @@ LRESULT ImGuiWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_DPICHANGED: {
             scale_ = static_cast<float>(HIWORD(wp)) / 96.0f;
+            SetIcons(HIWORD(wp));
             const RECT* r = reinterpret_cast<const RECT*>(lp);
             SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);

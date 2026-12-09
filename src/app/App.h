@@ -120,6 +120,7 @@ private:
     std::vector<std::wstring> recentGames_;  // measured this session, newest first
     frames::Status lastStatus_ = frames::Status::Off;
     uint32_t lastPid_ = 0;
+    HICON trayIcon_ = nullptr;
 
     // Session summaries (M7): sensor peaks per game while it is measured, and the last one.
     struct Peaks {

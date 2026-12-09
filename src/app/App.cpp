@@ -11,6 +11,7 @@
 #include <string>
 
 #include "app/AppInfo.h"
+#include "sys/AppIcon.h"
 #include "overlay/Layout.h"
 #include "settings/Hotkey.h"
 #include "settings/SettingsFile.h"
@@ -120,6 +121,7 @@ App::~App() {
     if (foregroundHook_) UnhookWinEvent(foregroundHook_);
     if (controller_) UnregisterHotkeys();
     tray_.Remove();
+    if (trayIcon_) DestroyIcon(trayIcon_);
     overlay_.Destroy();
     if (controller_) DestroyWindow(controller_);
     if (comInitialized_) CoUninitialize();
@@ -164,7 +166,8 @@ bool App::Init(HINSTANCE instance, const StartOptions& options) {
         ChangeWindowMessageFilterEx(controller_, taskbarCreatedMsg_, MSGFLT_ALLOW, nullptr);
         ChangeWindowMessageFilterEx(controller_, WM_APP_SECOND_INSTANCE, MSGFLT_ALLOW, nullptr);
     }
-    tray_.Add(controller_, WM_APP_TRAY, LoadIconW(nullptr, IDI_APPLICATION), kAppName);
+    trayIcon_ = sys::LoadAppIcon(instance, GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()));
+    tray_.Add(controller_, WM_APP_TRAY, trayIcon_ ? trayIcon_ : LoadIconW(nullptr, IDI_APPLICATION), kAppName);
 
     // If another app already owns one, it won't fire; the settings window says so.
     RegisterHotkeys();

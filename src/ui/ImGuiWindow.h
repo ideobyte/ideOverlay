@@ -60,12 +60,15 @@ private:
     void ApplyScale();
     void RenderFrame();
     void FitHeight(float contentHeight);
+    void SetIcons(UINT dpi);  // the app icon at this DPI's small and large sizes
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv_;
     ImGuiContext* imgui_ = nullptr;
+    HINSTANCE instance_ = nullptr;
+    HICON smallIcon_ = nullptr, bigIcon_ = nullptr;
     int pendingFrames_ = 0;
     float contentHeight_ = 0;
 
