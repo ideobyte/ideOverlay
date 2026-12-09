@@ -23,6 +23,8 @@ public:
     virtual void OnRestartAsAdmin() = 0;
     virtual void OnStartWithWindows(bool on) = 0;  // on also fixes a task for an old copy
     virtual void OnGetPawnIo() = 0;  // download PawnIO's installer and open it
+    virtual void OnUpdate() = 0;           // M11: download and install the update (portable: its page)
+    virtual void OnOpenReleasePage() = 0;  // the update's page on GitHub
 
 protected:
     ~SettingsListener() = default;
@@ -36,6 +38,9 @@ enum class CpuTemp { Ok, Unsupported, NotInstalled, NeedsAdmin, NotRunning, Fail
 
 // The Install PawnIO button's progress.
 enum class PawnIoGet { Idle, Downloading, Installing, Failed };
+
+// An update as the drawer shows it (M11).
+enum class UpdateGet { None, Available, Downloading, Installing, Failed };
 
 struct RecentGame {
     std::wstring exe;
@@ -57,6 +62,10 @@ struct SettingsInfo {
     std::wstring autostartPath;  // what the task starts, for OtherPath
     std::vector<RecentGame> recentGames;  // games measured this session, newest first
     std::wstring game;  // the game being measured now (exe name), or empty
+    UpdateGet update = UpdateGet::None;
+    std::string updateVersion;  // "0.11.0"
+    int updatePercent = 0;
+    bool installed = false;  // from the setup; a portable copy only links to the release page
 };
 
 // The settings drawer (PLAN.md §2 "Settings drawer", M9): a panel that slides in from the
@@ -107,6 +116,7 @@ private:
     float OverlayPage(float x, float y, float w);
     float SettingsPage(float x, float y, float w);
     float CpuTempRows(float x, float y, float w);
+    float UpdateRows(float x, float y, float w);
     float HotkeyRows(float x, float y, float w);
     float ExcludedRows(float x, float y, float w);
 

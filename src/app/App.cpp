@@ -30,6 +30,9 @@ constexpr UINT kTickMs = 250;
 constexpr UINT_PTR kFrameTimer = 2;  // frame-time graph, only while it's shown
 constexpr UINT kFrameMs = 33;
 constexpr UINT_PTR kSaveTimer = 3;   // writes settings.ini a moment after the last change
+constexpr UINT_PTR kUpdateTimer = 4;  // the update check (M11): a minute after start, then daily
+constexpr UINT kUpdateFirstMs = 60 * 1000;
+constexpr UINT kUpdateEveryMs = 24 * 60 * 60 * 1000;
 constexpr UINT kSaveMs = 1000;
 constexpr ULONGLONG kGameMonitorMs = 2000;
 constexpr ULONGLONG kExclusiveMs = 1000;  // exclusive-fullscreen check
@@ -45,6 +48,7 @@ enum MenuId : UINT {
     kMenuLock = 1003,
     kMenuSettings = 1004,
     kMenuLastSession = 1005,
+    kMenuUpdate = 1006,
     kMenuLayout = 1100,     // + Layout
     kMenuPreset = 1200,     // + 0..2
     kMenuStat = 1220,       // + bit index
@@ -110,6 +114,12 @@ App* g_app = nullptr;  // for the WinEvent hook, which has no user-data pointer
 App::~App() {
     drawer_.CloseNow();
     summaryWindow_.Close();
+    if (updateHelper_) {
+        // A check or download stops with the app; a running setup is what closed it.
+        if (update_ != settings::UpdateGet::Installing && WaitForSingleObject(updateHelper_, 0) == WAIT_TIMEOUT)
+            TerminateProcess(updateHelper_, 0);
+        CloseHandle(updateHelper_);
+    }
     if (pawnIoHelper_) {
         // A download stops with the app; an open installer is left to finish.
         if (pawnIo_ == settings::PawnIoGet::Downloading) TerminateProcess(pawnIoHelper_, 0);
@@ -186,6 +196,7 @@ bool App::Init(HINSTANCE instance, const StartOptions& options) {
     Redraw(true);
     SetTimer(controller_, kTickTimer, kTickMs, nullptr);
     UpdateTimers();
+    UpdateCheckTimer();
     if (options.openSettings) OpenSettings();
     return true;
 }
@@ -232,6 +243,8 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 Redraw(false);
             } else if (wp == kSaveTimer) {
                 SaveNow();
+            } else if (wp == kUpdateTimer) {
+                CheckForUpdate();
             }
             return 0;
 
@@ -266,6 +279,10 @@ LRESULT App::HandleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             OnPawnIoProgress(wp, lp);
             return 0;
 
+        case WM_APP_UPDATE:
+            OnUpdateProgress(wp, lp);
+            return 0;
+
         case WM_APP_COMMAND:
             if (wp != kMenuExit) OnMenuCommand(static_cast<UINT>(wp));
             return 0;
@@ -298,6 +315,27 @@ void App::ShowTrayMenu(POINT pt) {
         return h.vk ? L"\t" + Widen(settings::HotkeyText(h)) : std::wstring();
     };
     HMENU menu = CreatePopupMenu();
+    // An update, at the top while there is one.
+    const std::wstring newer = Widen(sys::update::Text(updateVersion_));
+    switch (update_) {
+        case settings::UpdateGet::None: break;
+        case settings::UpdateGet::Available:
+        case settings::UpdateGet::Failed:
+            AppendMenuW(menu, MF_STRING, kMenuUpdate,
+                        (sys::update::Installed() ? L"Update to " + newer + L"…"
+                                                  : L"ideOverlay " + newer + L" is available…").c_str());
+            Separator(menu);
+            break;
+        case settings::UpdateGet::Downloading:
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0,
+                        (L"Downloading " + newer + L"… " + std::to_wstring(updatePercent_) + L"%").c_str());
+            Separator(menu);
+            break;
+        case settings::UpdateGet::Installing:
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, (L"Installing " + newer + L"…").c_str());
+            Separator(menu);
+            break;
+    }
     AppendMenuW(menu, MF_STRING, kMenuSettings, (L"Settings…" + keys(settings::Action::OpenSettings)).c_str());
     SetMenuDefaultItem(menu, kMenuSettings, FALSE);
     Item(menu, kMenuShowHide, L"Show overlay" + keys(settings::Action::ShowHide), s.visible);
@@ -331,6 +369,10 @@ void App::OnMenuCommand(UINT id) {
     }
     if (id == kMenuLock) {
         frames_.ToggleLock();
+        return;
+    }
+    if (id == kMenuUpdate) {
+        OnUpdate();
         return;
     }
     if (id == kMenuSettings) {
@@ -388,6 +430,7 @@ void App::SettingsChanged() {
     frames_.SetRecording(settings_.sessionSummary);
     if (!settings_.sessionSummary) peaks_.clear();
     UpdateTimers();
+    UpdateCheckTimer();
     Redraw(true);
     drawer_.Refresh(Info());
     // Written a moment after the last change, so dragging a slider is one save.
@@ -432,6 +475,10 @@ settings::SettingsInfo App::Info() const {
     }
     info.autostartPath = autostart_.path;
     if (frameInfo_.pid) info.game = frameInfo_.process;
+    info.update = update_;
+    info.updateVersion = sys::update::Text(updateVersion_);
+    info.updatePercent = updatePercent_;
+    info.installed = sys::update::Installed();
     for (const std::wstring& exe : recentGames_)
         info.recentGames.push_back({exe, frameInfo_.pid != 0 && exe == frameInfo_.process});
     return info;
@@ -496,6 +543,79 @@ settings::CpuTemp App::CpuTempState() const {
         case sensors::TempStatus::Failed: return settings::CpuTemp::Failed;
         default: return settings::CpuTemp::Ok;
     }
+}
+
+// ---- Updates (M11, sys/Update.h) ----
+
+bool App::UpdateHelperRunning() const {
+    return updateHelper_ && WaitForSingleObject(updateHelper_, 0) == WAIT_TIMEOUT;
+}
+
+void App::UpdateCheckTimer() {
+    if (settings_.checkUpdates && !updateTimerOn_) {
+        SetTimer(controller_, kUpdateTimer, kUpdateFirstMs, nullptr);
+        updateTimerOn_ = true;
+    } else if (!settings_.checkUpdates && updateTimerOn_) {
+        KillTimer(controller_, kUpdateTimer);
+        updateTimerOn_ = false;
+        if (update_ == settings::UpdateGet::Available) update_ = settings::UpdateGet::None;
+    }
+}
+
+void App::CheckForUpdate() {
+    SetTimer(controller_, kUpdateTimer, kUpdateEveryMs, nullptr);
+    if (!settings_.checkUpdates || UpdateHelperRunning()) return;
+    if (update_ == settings::UpdateGet::Downloading || update_ == settings::UpdateGet::Installing) return;
+    if (updateHelper_) CloseHandle(updateHelper_);
+    updateHelper_ = sys::update::StartCheck(controller_, WM_APP_UPDATE);
+}
+
+void App::OnUpdate() {
+    if (updateVersion_.Empty()) return;
+    if (!sys::update::Installed()) {  // a portable copy: the release page, to download it by hand
+        sys::update::OpenReleasePage(updateVersion_);
+        return;
+    }
+    if (UpdateHelperRunning()) return;  // one at a time
+    if (updateHelper_) CloseHandle(updateHelper_);
+    if (saveDue_) SaveNow();
+    updateHelper_ = sys::update::StartGet(controller_, WM_APP_UPDATE, updateVersion_);
+    update_ = updateHelper_ ? settings::UpdateGet::Downloading : settings::UpdateGet::Failed;
+    updatePercent_ = 0;
+    drawer_.Refresh(Info());
+}
+
+void App::OnOpenReleasePage() { sys::update::OpenReleasePage(updateVersion_); }
+
+void App::OnUpdateProgress(WPARAM stage, LPARAM value) {
+    using namespace sys::update;
+    const bool busy = update_ == settings::UpdateGet::Downloading || update_ == settings::UpdateGet::Installing;
+    switch (stage) {
+        case kNone:
+            if (!busy && update_ != settings::UpdateGet::Failed) update_ = settings::UpdateGet::None;
+            break;
+        case kAvailable:
+            if (busy) break;
+            updateVersion_ = Unpack(value);
+            if (update_ != settings::UpdateGet::Failed) update_ = settings::UpdateGet::Available;
+            break;
+        case kCheckFailed:
+            break;  // offline or GitHub down: try again tomorrow, quietly
+        case kProgress:
+            update_ = settings::UpdateGet::Downloading;
+            updatePercent_ = static_cast<int>(value);
+            break;
+        case kInstalling:
+            update_ = settings::UpdateGet::Installing;  // the setup closes this copy shortly
+            break;
+        case kFailed:
+            update_ = settings::UpdateGet::Failed;
+            break;
+        case kCancelled:
+            update_ = settings::UpdateGet::Available;
+            break;
+    }
+    drawer_.Refresh(Info());
 }
 
 void App::OnGetPawnIo() {

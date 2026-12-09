@@ -74,6 +74,7 @@ add_executable(ideOverlay WIN32
     src/sys/PickExe.cpp
     src/sys/Monitors.cpp
     src/sys/Tray.cpp
+    src/sys/Update.cpp
     src/ui/ImGuiWindow.cpp
     src/ui/SummaryWindow.cpp
     src/ui/Widgets.cpp

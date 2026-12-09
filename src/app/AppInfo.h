@@ -29,5 +29,6 @@ inline constexpr UINT WM_APP_REDRAW = WM_APP + 3;           // force a redraw (D
 inline constexpr UINT WM_APP_COMMAND = WM_APP + 4;          // run a tray-menu command (wParam = id); used by test scripts
 inline constexpr UINT WM_APP_SENSORS = WM_APP + 5;          // the sensor thread has a new sample
 inline constexpr UINT WM_APP_PAWNIO = WM_APP + 6;           // the PawnIO download helper (sys/GetPawnIo.h)
+inline constexpr UINT WM_APP_UPDATE = WM_APP + 7;           // the update helper (sys/Update.h)
 
 }  // namespace app

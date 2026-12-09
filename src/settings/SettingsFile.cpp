@@ -143,6 +143,8 @@ void Apply(Settings& s, std::string_view key, std::string_view v) {
         if (Bool(v, b)) s.otherMonitorIfExclusive = b;
     } else if (key == "session_summary") {
         if (Bool(v, b)) s.sessionSummary = b;
+    } else if (key == "updates") {
+        if (Bool(v, b)) s.checkUpdates = b;
     } else if (key == "panel") {
         if (Pick(v, kPanelKeys, i)) s.panelEdge = static_cast<PanelEdge>(i);
     } else if (Pick(key, kActionKeys, i)) {
@@ -184,6 +186,7 @@ std::string Render(const Settings& s) {
     line("other_monitor_if_exclusive", s.otherMonitorIfExclusive ? "1" : "0");
     out += "\r\n[general]\r\n";
     line("session_summary", s.sessionSummary ? "1" : "0");
+    line("updates", s.checkUpdates ? "1" : "0");
     line("panel", kPanelKeys[s.panelEdge == PanelEdge::Right ? 1 : 0]);
     out += "\r\n[hotkeys]\r\n";
     for (int i = 0; i < kActionCount; ++i) line(kActionKeys[i], HotkeyText(s.hotkeys[i]));

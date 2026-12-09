@@ -69,7 +69,7 @@ ImU32 Rgb32(uint32_t rgb) { return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xF
 constexpr UINT kMsgLater = WM_APP + 50;
 enum LaterAction : WPARAM {
     kLaterRestartAdmin, kLaterStartOn, kLaterStartOff, kLaterBrowse, kLaterGetPawnIo, kLaterPawnIoSite,
-    kLaterClose, kLaterRefit
+    kLaterClose, kLaterRefit, kLaterUpdate, kLaterReleasePage
 };
 
 constexpr const char* kActionNames[kActionCount] = {"Show / hide", "Switch layout", "Lock to game",
@@ -496,6 +496,12 @@ void SettingsDrawer::RunLater(WPARAM action) {
         case kLaterPawnIoSite:
             sys::getpawnio::OpenSite();
             break;
+        case kLaterUpdate:
+            if (listener_) listener_->OnUpdate();
+            break;
+        case kLaterReleasePage:
+            if (listener_) listener_->OnOpenReleasePage();
+            break;
     }
     RequestFrames();
 }
@@ -683,6 +689,11 @@ void SettingsDrawer::Rail(float x, float h) {
     };
     icon("page.overlay", kIconOverlay, "Overlay", Page::Overlay, K(16 + kRailLogo + 12));
     icon("page.settings", kIconSettings, "Settings", Page::Settings, h - K(14 + kRailButton));
+    // An update waits on the settings page: a small green dot on its icon.
+    if (info_.update == UpdateGet::Available || info_.update == UpdateGet::Failed) {
+        const float b = K(kRailButton), bx = std::round(x + (w - b) / 2), by = h - K(14 + kRailButton);
+        Draw()->AddCircleFilled({bx + b - K(7), by + K(7)}, K(3.5f), info_.update == UpdateGet::Failed ? kAmber : kNeon);
+    }
 }
 
 // The page name, one status line, and the × on the right.
@@ -991,6 +1002,18 @@ float SettingsDrawer::SettingsPage(float x, float y, float w) {
         }
     }
     y += row;
+    TextMid(x, y, K(kRow), "Check for updates", kWhite);
+    if (Toggle("updates", s.checkUpdates, right, y)) {
+        s.checkUpdates = !s.checkUpdates;
+        Edited();
+    }
+    if (ImGui::IsMouseHoveringRect({x, y}, {right, y + K(kRow)})) {
+        ImGui::PushFont(regular_, 11.5f);
+        ImGui::SetTooltip("Asks GitHub for a newer release once a day. Nothing else is sent.");
+        ImGui::PopFont();
+    }
+    y += row;
+    y = UpdateRows(x, y, w);
     y = CpuTempRows(x, y, w);
 
     // hotkeys
@@ -1000,6 +1023,59 @@ float SettingsDrawer::SettingsPage(float x, float y, float w) {
     // excluded games
     y = Section(x, y, "excluded games");
     return ExcludedRows(x, y, w);
+}
+
+// Below "Check for updates", while there is an update: what it is and what to do.
+float SettingsDrawer::UpdateRows(float x, float y, float w) {
+    if (info_.update == UpdateGet::None) return y;
+    const float right = x + w, h = K(26), top = y - K(kRowGap);
+    const std::string& v = info_.updateVersion;
+    std::string text;
+    ImU32 color = kNeon;
+    const char* button = nullptr;
+    WPARAM action = 0;
+    switch (info_.update) {
+        case UpdateGet::None: break;
+        case UpdateGet::Available:
+            text = v + " is available";
+            button = info_.installed ? "Update" : "Download";
+            action = info_.installed ? kLaterUpdate : kLaterReleasePage;
+            break;
+        case UpdateGet::Downloading:
+            text = "Downloading " + v + "\xE2\x80\xA6 " + std::to_string(info_.updatePercent) + "%";
+            color = kLabel;
+            break;
+        case UpdateGet::Installing:
+            text = "Installing " + v + "\xE2\x80\xA6";
+            color = kLabel;
+            break;
+        case UpdateGet::Failed:
+            text = "Couldn't update to " + v + ".";
+            color = kAmber;
+            button = "Open the release page";
+            action = kLaterReleasePage;
+            break;
+    }
+    ImGui::PushFont(regular_, 11.5f);
+    TextMid(x, top, h, text.c_str(), color);
+    float buttonX = right;
+    if (button) {
+        buttonX = right - std::round(TextW(button) + K(20));
+        if (OutlineButton(button, buttonX, top)) Later(action);
+    } else if (info_.update == UpdateGet::Downloading) {
+        const float bw = K(90), by = std::round(top + h / 2 - K(1.5f));
+        const float fill = bw * static_cast<float>(std::clamp(info_.updatePercent, 0, 100)) / 100.0f;
+        Draw()->AddRectFilled({right - bw, by}, {right, by + K(3)}, kTrackBg, K(1.5f));
+        Draw()->AddRectFilled({right - bw, by}, {right - bw + fill, by + K(3)}, kNeon, K(1.5f));
+    }
+    if (info_.update == UpdateGet::Available) {
+        // "What's new", the release notes on GitHub, beside the button.
+        const char* notes = "What's new";
+        const float nx = buttonX - K(12) - TextW(notes);
+        if (QuietButton("notes", notes, nx, top, h)) Later(kLaterReleasePage);
+    }
+    ImGui::PopFont();
+    return y + h;
 }
 
 // CPU temp: a short state on the right, and below it what to do when there is something.

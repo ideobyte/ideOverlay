@@ -108,6 +108,7 @@ struct Settings {
     bool otherMonitorIfExclusive = true;
     bool sessionSummary = false;          // acted on in M7
     PanelEdge panelEdge = PanelEdge::Left;
+    bool checkUpdates = true;  // M11: ask GitHub for a newer release once a day
     std::vector<ExcludedGame> excluded;
 
     // All on Alt+Shift (MOD_ALT | MOD_SHIFT = 0x0005). Global hotkeys take their keys from every

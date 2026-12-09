@@ -11,6 +11,7 @@
 #include "sys/Elevation.h"
 #include "sys/GetPawnIo.h"
 #include "sys/PickExe.h"
+#include "sys/Update.h"
 #ifndef NDEBUG
 #include <algorithm>
 #include <cmath>
@@ -28,6 +29,10 @@ struct Args {
     HWND pickFor = nullptr;   // a file-picker helper for this settings window
     HWND pawnIoFor = nullptr; // a PawnIO download helper reporting to this window...
     UINT pawnIoMsg = 0;       // ...with this message
+    HWND updateFor = nullptr; // an update helper reporting to this window (sys/Update.h)...
+    UINT updateMsg = 0;       // ...with this message
+    bool updateCheck = false; // ...that checks for a newer release
+    LPARAM updateGet = 0;     // ...or downloads and installs this one (packed version)
     bool openSettings = false;
     bool demoSummary = false; // debug builds: show the session summary with made-up data
     bool demoFrameGen = false; // ...as a frame-gen session (--demo-summary-fg)
@@ -54,6 +59,17 @@ Args ParseArgs() {
             a.pawnIoMsg = wcstoul(argv[++i], nullptr, 10);
         }
         else if (!wcscmp(s, app::kArgAfter) && i + 1 < argc) a.afterPid = wcstoul(argv[++i], nullptr, 10);
+        else if ((!wcscmp(s, sys::update::kCheckArg) && i + 2 < argc) ||
+                 (!wcscmp(s, sys::update::kGetArg) && i + 3 < argc)) {
+            const bool get = !wcscmp(s, sys::update::kGetArg);
+            a.updateFor = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(_wcstoui64(argv[++i], nullptr, 10)));
+            a.updateMsg = wcstoul(argv[++i], nullptr, 10);
+            a.updateCheck = !get;
+            if (get) a.updateGet = static_cast<LPARAM>(_wcstoui64(argv[++i], nullptr, 10));
+        }
+#ifndef NDEBUG
+        else if (!wcscmp(s, sys::update::kSourceArg) && i + 1 < argc) sys::update::SetSource(argv[++i]);
+#endif
     }
     LocalFree(argv);
     return a;
@@ -135,6 +151,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (args.pickFor) {
         if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
             sys::pickexe::RunPicker(args.pickFor);
+            CoUninitialize();
+        }
+        return 0;
+    }
+
+    // A helper that checks for an update, or downloads and installs one (sys/Update.h).
+    if (args.updateFor) {
+        if (args.updateCheck) {
+            sys::update::RunCheck(args.updateFor, args.updateMsg);
+        } else if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+            sys::update::RunGet(args.updateFor, args.updateMsg, sys::update::Unpack(args.updateGet));
             CoUninitialize();
         }
         return 0;

@@ -6,3 +6,5 @@ tools/**/*.exe
 tools/**/*.obj
 tools/soak/soak-*/
 dist/
+# Release-signing keys never go in the repo (tools/signrelease)
+*.key

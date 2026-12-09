@@ -15,6 +15,7 @@
 #include "sensors/SensorThread.h"
 #include "settings/Settings.h"
 #include "settings/SettingsDrawer.h"
+#include "sys/Update.h"
 #include "sys/Autostart.h"
 #include "sys/Tray.h"
 #include "ui/SummaryWindow.h"
@@ -78,6 +79,12 @@ private:
     void OnStartWithWindows(bool on) override;
     void OnGetPawnIo() override;
     void OnPawnIoProgress(WPARAM stage, LPARAM value);
+    void OnUpdate() override;
+    void OnOpenReleasePage() override;
+    void OnUpdateProgress(WPARAM stage, LPARAM value);
+    void CheckForUpdate();      // starts the check helper, and the next check in a day
+    void UpdateCheckTimer();    // the check timer follows the setting
+    bool UpdateHelperRunning() const;
     uint32_t SensorStats() const;  // the stats the sensor thread should read
     void UpdateTimers();
     void Tick();
@@ -147,6 +154,13 @@ private:
     HANDLE pawnIoHelper_ = nullptr;
     settings::PawnIoGet pawnIo_ = settings::PawnIoGet::Idle;
     int pawnIoPercent_ = 0;
+
+    // Updates (M11): the check or download helper while it runs, and what it found.
+    HANDLE updateHelper_ = nullptr;
+    settings::UpdateGet update_ = settings::UpdateGet::None;
+    sys::update::Version updateVersion_;
+    int updatePercent_ = 0;
+    bool updateTimerOn_ = false;
     Snapshot snapshot_;
     frames::FrameTracker frames_;
     frames::FrameValues frameInfo_;  // latest, for the tray menu
