@@ -23,6 +23,7 @@ struct Args {
     bool autostart = false;   // started by the Start with Windows task
     bool installTask = false; // elevated on request: set up Start with Windows, then run
     bool removeTask = false;  // elevated on request: remove Start with Windows, then exit
+    bool setupTask = false;   // from the installer (elevated): set up Start with Windows, then exit
     DWORD afterPid = 0;       // the copy this one replaces: wait for it to exit first
     HWND pickFor = nullptr;   // a file-picker helper for this settings window
     HWND pawnIoFor = nullptr; // a PawnIO download helper reporting to this window...
@@ -42,6 +43,7 @@ Args ParseArgs() {
         if (!wcscmp(s, sys::autostart::kArg)) a.autostart = true;
         else if (!wcscmp(s, app::kArgInstallTask)) a.installTask = true;
         else if (!wcscmp(s, app::kArgRemoveTask)) a.removeTask = true;
+        else if (!wcscmp(s, app::kArgSetupTask)) a.setupTask = true;
         else if (!wcscmp(s, app::kArgOpenSettings)) a.openSettings = true;
         else if (!wcscmp(s, L"--demo-summary")) a.demoSummary = true;
         else if (!wcscmp(s, L"--demo-summary-fg")) a.demoSummary = a.demoFrameGen = true;
@@ -163,10 +165,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
     }
 
-    if (args.removeTask) {
+    if (args.removeTask || args.setupTask) {
+        // The task runs this exe elevated, so only an elevated copy may set it up.
+        if (args.setupTask && !sys::IsElevated()) return 2;
         bool ok = false;
         if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
-            ok = sys::autostart::Remove();
+            ok = args.setupTask ? sys::autostart::Create(sys::ExePath()) : sys::autostart::Remove();
             CoUninitialize();
         }
         return ok ? 0 : 1;

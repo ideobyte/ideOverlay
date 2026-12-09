@@ -333,6 +333,12 @@ void ImGuiWindow::ApplyScale() {
     style.FontScaleDpi = scale_;
 }
 
+void ImGuiWindow::SetPanelScale(float scale) {
+    scale_ = scale;
+    ApplyScale();
+    RequestFrames();
+}
+
 void ImGuiWindow::RequestFrames(int n) {
     pendingFrames_ = std::max(pendingFrames_, n);
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);

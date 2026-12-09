@@ -40,6 +40,7 @@ protected:
     void Raise(bool activate = true);  // bring the open window to the front
     void RequestFrames(int n = 3);
     float S(float px) const { return px * scale_; }
+    void SetPanelScale(float scale);  // a panel's new scale, from the next frame
 
     // Draws the content and returns its height (client px).
     virtual float Build() = 0;

@@ -5,3 +5,4 @@ out/
 tools/**/*.exe
 tools/**/*.obj
 tools/soak/soak-*/
+dist/

@@ -2,10 +2,14 @@
 # Usage:  .\build.ps1            (debug)
 #         .\build.ps1 release
 #         .\build.ps1 release -Clean
+#         .\build.ps1 installer   (release, then dist\ideOverlay-setup-<version>.exe and the
+#                                 portable dist\ideOverlay-<version>.zip; needs Inno Setup 6)
 param(
-    [ValidateSet('debug', 'release')][string]$Config = 'debug',
+    [ValidateSet('debug', 'release', 'installer')][string]$Config = 'debug',
     [switch]$Clean
 )
+$Installer = $Config -eq 'installer'
+if ($Installer) { $Config = 'release' }
 $ErrorActionPreference = 'Stop'
 
 # Load the VS developer environment (cl, cmake, ninja) if this shell doesn't have it yet.
@@ -29,6 +33,47 @@ try {
     cmake --build --preset $Config
     if ($LASTEXITCODE) { throw "Build failed ($LASTEXITCODE)" }
     Write-Host "Built: $PSScriptRoot\build\$Config\ideOverlay.exe"
+
+    if ($Installer) {
+        # Inno Setup 6, installed for all users or just this one, or on PATH.
+        $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+                  "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $iscc) { $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source }
+        if (-not $iscc) { throw 'Inno Setup 6 not found (https://jrsoftware.org/isinfo.php).' }
+
+        $exe = 'build\release\ideOverlay.exe'
+        $version = (Get-Item $exe).VersionInfo.ProductVersion
+        New-Item -ItemType Directory -Force dist | Out-Null
+        & $iscc /Q installer\ideOverlay.iss
+        if ($LASTEXITCODE) { throw "Inno Setup failed ($LASTEXITCODE)" }
+
+        # The portable zip: the exe and the same license files the setup installs.
+        $stage = Join-Path ([IO.Path]::GetTempPath()) "ideOverlay-zip-$PID"
+        New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null
+        Copy-Item $exe $stage
+        Copy-Item LICENSE "$stage\LICENSE.txt"
+        Copy-Item THIRD-PARTY-NOTICES.md $stage
+        Copy-Item third_party\pawnio-modules\COPYING "$stage\licenses\PawnIO.Modules-LGPL-2.1.txt"
+        $zip = "dist\ideOverlay-$version.zip"
+        # Entry by entry: Windows PowerShell's Compress-Archive and CreateFromDirectory write
+        # `\` in paths, which other zip tools misread. Zip paths use `/`.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        Remove-Item $zip -ErrorAction SilentlyContinue
+        $archive = [IO.Compression.ZipFile]::Open((Join-Path $PSScriptRoot $zip), 'Create')
+        try {
+            Get-ChildItem $stage -Recurse -File | ForEach-Object {
+                $name = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name, 'Optimal')
+            }
+        }
+        finally {
+            $archive.Dispose()
+        }
+        Remove-Item -Recurse -Force $stage
+        Write-Host "Built: $PSScriptRoot\dist\ideOverlay-setup-$version.exe"
+        Write-Host "Built: $PSScriptRoot\$zip"
+    }
 }
 finally {
     Pop-Location

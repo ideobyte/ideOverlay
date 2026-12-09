@@ -69,7 +69,7 @@ ImU32 Rgb32(uint32_t rgb) { return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xF
 constexpr UINT kMsgLater = WM_APP + 50;
 enum LaterAction : WPARAM {
     kLaterRestartAdmin, kLaterStartOn, kLaterStartOff, kLaterBrowse, kLaterGetPawnIo, kLaterPawnIoSite,
-    kLaterClose
+    kLaterClose, kLaterRefit
 };
 
 constexpr const char* kActionNames[kActionCount] = {"Show / hide", "Switch layout", "Lock to game",
@@ -250,23 +250,22 @@ void SettingsDrawer::Open(HINSTANCE instance, Settings& settings, SettingsListen
     captureNote_.clear();
     popupOpen_ = closePopup_ = false;
     holdOpen_ = false;
+    refitPending_ = false;
+    scrollY_ = 0;
 
-    const float scale = sys::MonitorScale(monitor) * kZoom;
+    monScale_ = sys::MonitorScale(monitor);
     monitorRect_ = sys::MonitorRect(monitor);
     edge_ = settings.panelEdge;
-    const bool left = edge_ == PanelEdge::Left;
     const RECT& m = monitorRect_;
     // The window reaches past the screen edge so its outer rounded corners are out of
     // sight, unless another monitor is there.
-    const POINT beyond{left ? m.left - 1 : m.right, (m.top + m.bottom) / 2};
+    const POINT beyond{edge_ == PanelEdge::Left ? m.left - 1 : m.right, (m.top + m.bottom) / 2};
     neighbor_ = MonitorFromPoint(beyond, MONITOR_DEFAULTTONULL) != nullptr;
-    ext_ = neighbor_ ? 0 : static_cast<int>(std::lround(kCornerOut * scale));
-    const int w = static_cast<int>(std::lround(kWidth * scale));
-    openRect_ = left ? RECT{m.left - ext_, m.top, m.left + w, m.bottom}
-                     : RECT{m.right - w, m.top, m.right + ext_, m.bottom};
+    zoom_ = FitZoom();
+    Place();
 
     if (!CreatePanel(instance, app::kSettingsClass, std::wstring(app::kAppName) + L" settings", openRect_,
-                     scale))
+                     monScale_ * zoom_))
         return;
     BOOL animations = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
@@ -320,6 +319,38 @@ bool SettingsDrawer::Covers(RECT& r) const {
 }
 
 ImU32 SettingsDrawer::ClearColor() const { return kBg; }
+
+// ---- Size ----
+
+float SettingsDrawer::FitZoom() const {
+    const float h = static_cast<float>(monitorRect_.bottom - monitorRect_.top);
+    const float need = std::max(need_[0], need_[1]) * monScale_;
+    return need > 0 ? std::clamp(h / need, 1.0f, kZoom) : kZoom;
+}
+
+void SettingsDrawer::Place() {
+    const float scale = monScale_ * zoom_;
+    const RECT& m = monitorRect_;
+    ext_ = neighbor_ ? 0 : static_cast<int>(std::lround(kCornerOut * scale));
+    const int w = static_cast<int>(std::lround(kWidth * scale));
+    openRect_ = edge_ == PanelEdge::Left ? RECT{m.left - ext_, m.top, m.left + w, m.bottom}
+                                         : RECT{m.right - w, m.top, m.right + ext_, m.bottom};
+}
+
+// Changing the zoom resizes the window, so it waits until the frame is drawn (see Build).
+void SettingsDrawer::Refit() {
+    refitPending_ = false;
+    if (!hwnd_) return;
+    const float z = FitZoom();
+    if (std::fabs(z - zoom_) < 0.02f) return;  // not worth a jump
+    zoom_ = z;
+    Place();
+    SetPanelScale(monScale_ * zoom_);
+    SetWindowPos(hwnd_, nullptr, 0, 0, openRect_.right - openRect_.left, openRect_.bottom - openRect_.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (slide_ == Slide::None) MoveTo(1.0f);  // a slide places it on its next step
+    if (listener_) listener_->OnPanelMoved();
+}
 
 // ---- Sliding ----
 
@@ -436,6 +467,10 @@ void SettingsDrawer::Later(WPARAM action) { PostMessageW(hwnd_, kMsgLater, actio
 void SettingsDrawer::RunLater(WPARAM action) {
     if (action == kLaterClose) {
         CloseNow();
+        return;
+    }
+    if (action == kLaterRefit) {
+        Refit();
         return;
     }
     // Each of these hands the focus to something else (a UAC prompt, a dialog, a browser):
@@ -561,11 +596,38 @@ float SettingsDrawer::Build() {
     const float innerX = left ? W - K(1) : 0;
     Draw()->AddRectFilled({innerX, 0}, {innerX + K(1), H}, kEdgeLine);
 
+    // The page scrolls only when it is taller than the screen even at zoom 1.
+    const Page shown = page_;
     ImGui::PushFont(regular_, kBody);
     const float x = pageX + K(kPad), w = pageW - 2 * K(kPad);
-    if (page_ == Page::Overlay) OverlayPage(x, K(16), w);
-    else SettingsPage(x, K(16), w);
+    Draw()->PushClipRect({pageX, 0}, {pageX + pageW, H}, true);
+    const float end = (page_ == Page::Overlay ? OverlayPage(x, K(16) - scrollY_, w)
+                                              : SettingsPage(x, K(16) - scrollY_, w));
+    Draw()->PopClipRect();
     ImGui::PopFont();
+
+    const float contentH = end + scrollY_ + K(16);
+    const float maxScroll = std::max(0.0f, contentH - H);
+    const ImVec2 mouse = io.MousePos;
+    if (maxScroll > 0 && io.MouseWheel != 0 && !ImGui::IsAnyItemHovered() && mouse.x >= pageX &&
+        mouse.x < pageX + pageW)
+        scrollY_ -= io.MouseWheel * K(kRow + kRowGap) * 2;
+    scrollY_ = std::clamp(scrollY_, 0.0f, maxScroll);
+    if (maxScroll > 0) {  // a thin bar at the page's inner side shows where it is
+        const float barH = std::max(K(24), H * H / contentH);
+        const float barY = (H - barH) * scrollY_ / maxScroll;
+        const float barX = left ? pageX + pageW - K(5) : pageX + K(2);
+        Draw()->AddRectFilled({barX, barY + K(2)}, {barX + K(3), barY + barH - K(2)}, kTrackBg, K(1.5f));
+    }
+
+    // Measure the page in logical px; if the zoom has to change, do it after this frame.
+    if (page_ == shown) {
+        need_[static_cast<int>(shown)] = contentH / scale_;
+        if (!refitPending_ && std::fabs(FitZoom() - zoom_) >= 0.02f) {
+            refitPending_ = true;
+            Later(kLaterRefit);
+        }
+    }
 
     ImGui::End();
     return H;
@@ -616,6 +678,7 @@ void SettingsDrawer::Rail(float x, float h) {
         if (hit.clicked && !on) {
             if (capturing_ >= 0) EndCapture();
             page_ = page;
+            scrollY_ = 0;
         }
     };
     icon("page.overlay", kIconOverlay, "Overlay", Page::Overlay, K(16 + kRailLogo + 12));

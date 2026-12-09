@@ -93,6 +93,9 @@ private:
     void OnActivate() override { holdOpen_ = false; }
     ImU32 ClearColor() const override;
 
+    float FitZoom() const;  // the largest zoom, up to kZoom, that fits the tallest page
+    void Place();           // openRect_ and ext_ for the zoom
+    void Refit();           // a page grew or shrank: change the zoom if it must
     void StartSlide(Slide s);
     void SlideStep();
     void MoveTo(float t);  // 0 = out of view, 1 = open
@@ -128,6 +131,14 @@ private:
     bool popupOpen_ = false;    // the Add game menu
     bool closePopup_ = false;
     float dragRest_ = 0;        // the strength number's drag, below one step
+
+    // How large it draws: the monitor's scale times a zoom of 1 to kZoom, as large as the
+    // tallest page allows (measured as it draws, in logical px). Past zoom 1 it scrolls.
+    float monScale_ = 1.0f;
+    float zoom_ = 1.0f;
+    float need_[2] = {720, 640};  // first guesses, with the admin notice; replaced once drawn
+    bool refitPending_ = false;
+    float scrollY_ = 0;  // client px
 
     // Where it sits and how it moves.
     PanelEdge edge_ = PanelEdge::Left;

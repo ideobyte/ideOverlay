@@ -1,13 +1,14 @@
 #include <winver.h>
 #include "../src/app/Resources.h"
+#include "../src/app/Version.h"
 
 // The app icon. The first icon in the file is also the exe's icon in Explorer.
 IDI_APP ICON "app.ico"
 
 // Shown in Task Manager and the file's Properties.
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,9,0,0
-PRODUCTVERSION 0,9,0,0
+FILEVERSION IDEO_VERSION_MAJOR,IDEO_VERSION_MINOR,IDEO_VERSION_PATCH,0
+PRODUCTVERSION IDEO_VERSION_MAJOR,IDEO_VERSION_MINOR,IDEO_VERSION_PATCH,0
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -19,11 +20,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "ideOverlay"
-            VALUE "FileVersion", "0.9.0"
+            VALUE "FileVersion", IDEO_VERSION_TEXT
             VALUE "InternalName", "ideOverlay"
             VALUE "OriginalFilename", "ideOverlay.exe"
             VALUE "ProductName", "ideOverlay"
-            VALUE "ProductVersion", "0.9.0"
+            VALUE "ProductVersion", IDEO_VERSION_TEXT
         END
     END
     BLOCK "VarFileInfo"

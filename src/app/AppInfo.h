@@ -1,11 +1,13 @@
 #pragma once
 #include <windows.h>
 
+#include "app/Version.h"
+
 // Names in one place so the final app name is a one-line change.
 namespace app {
 
 inline constexpr wchar_t kAppName[] = L"ideOverlay";
-inline constexpr char kVersionA[] = "0.9.0";  // keep in step with VERSIONINFO in res/app.rc
+inline constexpr char kVersionA[] = IDEO_VERSION_TEXT;
 inline constexpr wchar_t kSingleInstanceMutex[] = L"Local\\ideOverlay.SingleInstance";
 inline constexpr wchar_t kControllerClass[] = L"ideOverlay.Controller";
 inline constexpr wchar_t kOverlayClass[] = L"ideOverlay.Overlay";
@@ -17,6 +19,7 @@ inline constexpr wchar_t kEtwSessionName[] = L"ideOverlay";  // our ETW session 
 // is sys::autostart::kArg.
 inline constexpr wchar_t kArgInstallTask[] = L"--install-task";  // set up Start with Windows, then run
 inline constexpr wchar_t kArgRemoveTask[] = L"--remove-task";    // remove it, then exit
+inline constexpr wchar_t kArgSetupTask[] = L"--setup-task";      // set it up, then exit (the installer)
 inline constexpr wchar_t kArgAfter[] = L"--after";               // <pid>: wait for that copy to exit
 inline constexpr wchar_t kArgOpenSettings[] = L"--open-settings"; // open the settings drawer
 
