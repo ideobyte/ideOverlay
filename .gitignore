@@ -2,3 +2,6 @@ build/
 out/
 .vs/
 *.user
+tools/**/*.exe
+tools/**/*.obj
+tools/soak/soak-*/
